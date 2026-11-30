@@ -9,7 +9,7 @@
   }
 
   table {
-    @apply w-full table-auto border border-black text-[12px];
+    @apply w-full table-auto border border-slate-200 text-[12px];
     border-collapse: collapse;
   }
 

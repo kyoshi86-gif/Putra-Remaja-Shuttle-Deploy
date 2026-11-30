@@ -197,6 +197,7 @@ export default function PremiDriver() {
     keterangan: string;
     nominal: number;
     jenis_transaksi: "debet" | "kredit";
+    kategori?: string;
     sumber_tabel: string;
     sumber_id: number;
     bukti_transaksi: string;
@@ -1254,6 +1255,7 @@ export default function PremiDriver() {
       keterangan: string;
       nominal: number;
       jenis_transaksi: "debet" | "kredit";
+      kategori?: string;
       sumber_tabel: string;
       sumber_id: number;
       bukti_transaksi: string;
@@ -1276,6 +1278,7 @@ export default function PremiDriver() {
         keterangan: `Premi Driver ${keteranganBase}`,
         nominal: Number(cleanedData.premi ?? 0),
         jenis_transaksi: "kredit",
+        kategori: "PREMI",
         sumber_tabel: "premi_driver",
         sumber_id: finalId,
         bukti_transaksi: finalNomor,
@@ -1295,6 +1298,7 @@ export default function PremiDriver() {
         keterangan: `Bonus Driver ${keteranganBase}`,
         nominal: Number(cleanedData.bonus ?? 0),
         jenis_transaksi: "kredit",
+        kategori: "BONUS",
         sumber_tabel: "premi_driver",
         sumber_id: finalId,
         bukti_transaksi: finalNomor,
@@ -1331,6 +1335,7 @@ export default function PremiDriver() {
         keterangan: perpalKet,
         nominal: Number(cleanedData.perpal ?? 0),
         jenis_transaksi: "kredit",
+        kategori: "PERPAL",
         sumber_tabel: "perpal",
         sumber_id: finalId,
         bukti_transaksi: finalNomor,
@@ -1349,6 +1354,7 @@ export default function PremiDriver() {
           keterangan: `Potongan ${item.nama} ${keteranganBase}`,
           nominal: item.nominal,
           jenis_transaksi: "debet",
+          kategori: item.nama,
           sumber_tabel: "potongan",
           sumber_id: finalId,
           bukti_transaksi: finalNomor,
@@ -1383,6 +1389,7 @@ export default function PremiDriver() {
           keterangan: realisasiKeterangan,
           nominal: bersihRealisasi,
           jenis_transaksi: "debet",
+          kategori: "REALISASI_SAKU",
           sumber_tabel: "realisasi_saku_header",
           sumber_id: finalId,
           bukti_transaksi: finalNomor,
@@ -1401,6 +1408,7 @@ export default function PremiDriver() {
           keterangan: `Sisa / Kembali ${formData.no_polisi} ${formData.no_surat_jalan}`,
           nominal: uangSakuDetail.sisa,
           jenis_transaksi: "debet",
+          kategori: "SISA",
           sumber_tabel: "realisasi_saku_sisa",
           sumber_id: finalId,
           bukti_transaksi: finalNomor,
@@ -1427,6 +1435,7 @@ export default function PremiDriver() {
           keterangan: `Biaya ${biaya.label} ${keteranganBase}`,
           nominal: biaya.value,
           jenis_transaksi: "kredit",
+          kategori: biaya.label.toUpperCase(),
           sumber_tabel: "realisasi_saku_item",
           sumber_id: finalId,
           bukti_transaksi: finalNomor,

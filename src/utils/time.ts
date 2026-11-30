@@ -28,7 +28,18 @@ export function getWIBTimestamp(format: "display" | "iso" = "display"): string {
 }
 
 export function getWIBTimestampFromUTC(utcString: string): string {
-  const utc = new Date(utcString).getTime();
+  const s = String(utcString ?? "").trim();
+  if (!s) return "-";
+
+  // Postgres `timestamp without time zone` (mis. kolom updated_at) mengembalikan
+  // string tanpa indikator zona, mis. "2026-11-26 04:09:01". JS akan menganggapnya
+  // waktu LOKAL browser, padahal nilainya literal UTC. Normalisasi: tanpa zona => tambah "Z".
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+  const iso = hasZone ? s : s.replace(" ", "T") + "Z";
+
+  const utc = new Date(iso).getTime();
+  if (Number.isNaN(utc)) return "-";
+
   const wib = new Date(utc + 7 * 60 * 60 * 1000);
 
   const dd = String(wib.getUTCDate()).padStart(2, "0");

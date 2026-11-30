@@ -613,6 +613,7 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
             bukti_transaksi: finalNomor,
             keterangan: `Uang Saku Driver ${formData.driver}; ${cleanedData.no_polisi}; ${cleanedData.no_surat_jalan}; ${keberangkatan}; ${rute}`,
             jenis_transaksi: "kredit",
+            kategori: "UANG_SAKU",
             nominal: nominalBaru,              // ✅ overwrite nominal baru
             saldo_awal: saldoAwalLama,
             saldo_akhir: saldoAkhirBaru,
@@ -699,6 +700,7 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
           bukti_transaksi: finalNomor,
           keterangan: `Uang Saku Driver ${formData.driver}; ${formData.no_polisi}; ${formData.no_surat_jalan}; ${keberangkatan}; ${rute}`,
           jenis_transaksi: "kredit",
+          kategori: "UANG_SAKU",
           nominal,
           saldo_awal: saldoAwal,
           saldo_akhir: saldoAkhir,

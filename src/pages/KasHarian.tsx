@@ -1,6 +1,8 @@
 // src/pages/KasHarian.tsx
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
+import SearchableSelect from "../components/common/SearchableSelect";
+import MoneyInput from "../components/common/MoneyInput";
 import { FiEdit, FiTrash2, FiPlus, FiX, FiDownload, FiPrinter } from "react-icons/fi";
 import { exportTableToExcel, type ColumnConfig } from "../utils/exportTableToExcel";
 import { format } from "date-fns";
@@ -444,6 +446,48 @@ useEffect(() => {
     kategori: "",
   };
   const [formData, setFormData] = useState<Partial<KasRow>>(defaultForm);
+
+  //-- baris transaksi manual (kas tanpa sumber) --
+  interface ManualLine {
+    key: string;
+    keterangan: string;
+    nominal: number;
+    account_id: string;
+  }
+  const [manualLines, setManualLines] = useState<ManualLine[]>([]);
+  const [coaList, setCoaList] = useState<Array<{ id: string; code: string; name: string }>>([]);
+
+  const coaOptions = useMemo(
+    () =>
+      coaList.map((c) => ({
+        value: c.id,
+        label: `${c.code} ${c.name}`,
+        searchText: `${c.code} ${c.name}`,
+      })),
+    [coaList]
+  );
+
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase
+        .from("accounts")
+        .select("id, code, name")
+        .eq("is_active", true)
+        .eq("is_posting", true)
+        .order("code");
+      setCoaList((data ?? []) as Array<{ id: string; code: string; name: string }>);
+    })();
+  }, []);
+
+  const resetManualLines = () =>
+    setManualLines([
+      { key: String(Date.now()), keterangan: "", nominal: 0, account_id: "" },
+    ]);
+
+  const setManualLine = (key: string, patch: Partial<ManualLine>) =>
+    setManualLines((prev) =>
+      prev.map((l) => (l.key === key ? { ...l, ...patch } : l))
+    );
 
   //-- untuk uangsakudriver --
   const defaultUangSakuForm: UangSakuFormData = {
@@ -919,6 +963,7 @@ useEffect(() => {
         nominal: 0,
         user_id: null,
       });
+      resetManualLines();
     }
 
     setShowForm(true);
@@ -932,7 +977,29 @@ useEffect(() => {
     setIsSaving(true);
 
     try {
-      if (!formData.tanggal || !formData.nominal) {
+      // Kas tanpa sumber (tidak pilih "Khusus Jaminan & Piutang Driver")
+      // → total diambil dari BARIS AKUN LAWAN, bukan dari field Nominal
+      // (field Nominal sengaja tidak dirender di mode ini).
+      // Karena itu hitung total manual DULU, baru validasi tanggal & nominal.
+      const isManual = !formData.kategori && formMode !== "edit";
+      let nominal = Number(formData.nominal) || 0;
+
+      if (isManual) {
+        const nonEmpty = manualLines.filter((l) => Number(l.nominal) > 0);
+        if (nonEmpty.length === 0) {
+          alert("Minimal satu baris transaksi dengan nominal wajib diisi.");
+          return;
+        }
+        for (const l of nonEmpty) {
+          if (!l.account_id) {
+            alert("Setiap baris dengan nominal harus memilih akun lawan.");
+            return;
+          }
+        }
+        nominal = nonEmpty.reduce((s, l) => s + (Number(l.nominal) || 0), 0);
+      }
+
+      if (!formData.tanggal || !nominal) {
         alert("Tanggal dan Nominal wajib diisi.");
         return;
       }
@@ -956,7 +1023,6 @@ useEffect(() => {
       const saldoAwal = saldoRows?.[0]?.saldo_akhir ?? 0;
 
       // 3️⃣ Hitung saldo akhir
-      const nominal = Number(formData.nominal) || 0;
       const isDebet =
         formMode === "add_debet" ||
         (formMode === "edit" && formData.jenis_transaksi === "debet");
@@ -985,6 +1051,7 @@ useEffect(() => {
         entity_id?: string | null; // ✅ tambahkan
         driver?: string | null;
         kategori?: string | null;
+        skip_journal?: boolean;
       }
 
       // 5️⃣ Susun payload
@@ -992,7 +1059,16 @@ useEffect(() => {
         tanggal: normalizeDate(formData.tanggal),
         waktu: formData.waktu ?? "00:00:00",
         bukti_transaksi: formData.bukti_transaksi?.trim() || "",
-        keterangan: formData.keterangan || "",
+        // Untuk transaksi tanpa sumber, field Keterangan header tidak dirender —
+        // keterangan sudah diisi per baris di bagian "Akun Lawan".
+        // Header tetap diisi ringkasan baris supaya kolom Keterangan di tabel tidak kosong.
+        keterangan: isManual
+          ? manualLines
+              .filter((l) => Number(l.nominal) > 0)
+              .map((l) => l.keterangan.trim())
+              .filter(Boolean)
+              .join("; ")
+          : formData.keterangan || "",
         jenis_transaksi: isDebet ? "debet" : "kredit",
         nominal,
         saldo_awal: saldoAwal,
@@ -1004,6 +1080,7 @@ useEffect(() => {
         entity_id: targetEntity ?? null,
         driver: formData.driver || null,
         kategori: formData.kategori || null,
+        skip_journal: isManual ? true : undefined,
       };
 
       // 6️⃣ Tentukan prefix
@@ -1021,6 +1098,29 @@ useEffect(() => {
       // 7️⃣ Insert atau Update
       let buktiNomor = payload.bukti_transaksi;
 
+      // Pembantu: posting detail + jurnal untuk kas tanpa sumber (manual)
+      const postManualJournal = async (headerId: string) => {
+        const rows = manualLines
+          .filter((l) => Number(l.nominal) > 0 && l.account_id)
+          .map((l) => ({
+            kas_harian_id: headerId,
+            keterangan: l.keterangan || null,
+            nominal: Number(l.nominal),
+            account_id: l.account_id,
+            entity_id: targetEntity ?? null,
+          }));
+        if (rows.length === 0) return;
+        const { error: detErr } = await supabase
+          .from("kas_harian_detail")
+          .insert(rows);
+        if (detErr) throw detErr;
+        const { error: rpcErr } = await supabase.rpc(
+          "post_kas_harian_manual_journal",
+          { p_kas_id: headerId }
+        );
+        if (rpcErr) throw new Error("Gagal posting jurnal: " + rpcErr.message);
+      };
+
       if (!buktiNomor && formMode !== "edit") {
       // AUTO NOMOR (SUDAH INSERT)
       const result = await insertWithAutoNomor({
@@ -1033,6 +1133,10 @@ useEffect(() => {
 
       if (!result.success) throw new Error(result.error);
 
+      if (isManual && result.id) {
+        await postManualJournal(result.id);
+      }
+
       alert(`✅ Data berhasil disimpan\nNo Bukti: ${result.nomor}`);
 
     } else {
@@ -1041,11 +1145,19 @@ useEffect(() => {
         buktiNomor = `${outletPrefix}${buktiNomor}`;
         payload.bukti_transaksi = buktiNomor;
 
-        const { error: insertError } = await supabase
+        const insertRes = await supabase
           .from("kas_harian")
-          .insert(payload);
+          .insert(payload)
+          .select("id")
+          .single();
+
+        const { error: insertError, data: insertedRow } = insertRes;
 
         if (insertError) throw insertError;
+
+        if (isManual && insertedRow?.id) {
+          await postManualJournal(insertedRow.id);
+        }
 
         alert(`✅ Data berhasil disimpan\nNo Bukti: ${buktiNomor}`);
       }
@@ -1801,34 +1913,127 @@ useEffect(() => {
                     />
                   </div>
 
-                  <div className="col-span-2">
-                    <label className="block mb-1 font-semibold">Keterangan</label>
-                    <input
-                      type="text"
-                      name="keterangan"
-                      value={formData.keterangan || ""}
-                      onChange={(e) => setFormData({ ...formData, keterangan: e.target.value })}
-                      className="w-full border rounded px-3 py-2"
-                    />
-                  </div>
+                  {/* Keterangan header hanya dipakai bila memilih "Khusus Jaminan &
+                      Piutang Driver" atau saat edit. Untuk transaksi tanpa sumber,
+                      keterangan sudah ada per baris di bagian "Akun Lawan". */}
+                  {(formData.kategori || formMode === "edit") && (
+                    <div className="col-span-2">
+                      <label className="block mb-1 font-semibold">Keterangan</label>
+                      <input
+                        type="text"
+                        name="keterangan"
+                        value={formData.keterangan || ""}
+                        onChange={(e) => setFormData({ ...formData, keterangan: e.target.value })}
+                        className="w-full border rounded px-3 py-2"
+                      />
+                    </div>
+                  )}
 
-                  <div>
-                    <label className="block mb-1 font-semibold">Nominal</label>
-                    <input
-                      type="text"
-                      name="nominal"
-                      value={
-                        formData.nominal !== undefined && formData.nominal !== null
-                          ? String(Number(formData.nominal).toLocaleString("id-ID"))
-                          : ""
-                      }
-                      onChange={(e) => {
-                        const raw = e.target.value.replace(/[^\d]/g, "");
-                        setFormData({ ...formData, nominal: raw ? Number(raw) : 0 });
-                      }}
-                      className="w-full border rounded px-3 py-2 text-right"
-                    />
-                  </div>
+                  {!formData.kategori && formMode !== "edit" && (
+                    <div className="col-span-2">
+                      <label className="block mb-1 font-semibold">
+                        Akun Lawan (transaksi tanpa sumber)
+                      </label>
+                      <div className="space-y-3">
+                        {manualLines.map((line) => (
+                          <div
+                            key={line.key}
+                            className="border rounded-lg p-3 bg-gray-50 space-y-2"
+                          >
+                            <div className="flex justify-between items-center">
+                              <span className="text-xs font-semibold text-gray-500">
+                                Baris {manualLines.findIndex((l) => l.key === line.key) + 1}
+                              </span>
+                              {manualLines.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setManualLines((prev) =>
+                                      prev.filter((l) => l.key !== line.key)
+                                    )
+                                  }
+                                  className="text-red-500 text-xs hover:text-red-700"
+                                >
+                                  ✕ hapus
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                placeholder="Keterangan"
+                                value={line.keterangan}
+                                onChange={(e) =>
+                                  setManualLine(line.key, {
+                                    keterangan: e.target.value,
+                                  })
+                                }
+                                className="w-full border rounded px-3 py-2"
+                              />
+                              <MoneyInput
+                                value={line.nominal}
+                                onCommit={(v) =>
+                                  setManualLine(line.key, { nominal: v })
+                                }
+                                placeholder="Nominal"
+                                className="w-full border rounded px-3 py-2 text-right"
+                              />
+                            </div>
+
+                            <SearchableSelect
+                              options={coaOptions}
+                              value={line.account_id}
+                              onChange={(v: string) =>
+                                setManualLine(line.key, { account_id: v })
+                              }
+                              placeholder="Cari akun lawan…"
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualLines((prev) => [
+                            ...prev,
+                            {
+                              key: String(Date.now()),
+                              keterangan: "",
+                              nominal: 0,
+                              account_id: "",
+                            },
+                          ])
+                        }
+                        className="mt-3 inline-flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800"
+                      >
+                        + Tambah Transaksi
+                      </button>
+                    </div>
+                  )}
+
+                  {formData.kategori || formMode === "edit" ? (
+                    <div>
+                      <label className="block mb-1 font-semibold">Nominal</label>
+                      <MoneyInput
+                        value={Number(formData.nominal) || 0}
+                        onCommit={(v) => setFormData({ ...formData, nominal: v })}
+                        className="w-full border rounded px-3 py-2 text-right"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block mb-1 font-semibold text-gray-500">
+                        Total Nominal (otomatis dari baris)
+                      </label>
+                      <div className="w-full border rounded px-3 py-2 text-right bg-gray-50">
+                        {manualLines
+                          .reduce((s, l) => s + (Number(l.nominal) || 0), 0)
+                          .toLocaleString("id-ID")}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="col-span-2 flex justify-end gap-4 mt-4">
                     <button

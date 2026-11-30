@@ -1,0 +1,298 @@
+-- ============================================================================
+-- FASE31 — REGROUP 1 HEADER PER DOKUMEN TANPA MENGUBAH ANGKA AKUNTANSI
+-- ----------------------------------------------------------------------------
+-- Masalah: fase30 membangun ulang jurnal dokumen dan menyerap E-toll dari
+-- premi_driver.biaya_etoll. Untuk data historis, sebagian biaya_etoll TIDAK
+-- pernah dijurnal (Rp186 juta), sehingga backfill massal akan MENAMBAH beban
+-- yang belum pernah dibukukan -> angka P&L bergeser.
+--
+-- Solusi: _rebuild_kas_doc_journal_ex(..., p_etoll_mode):
+--   'premi'  = perilaku fase30 (dipakai trigger untuk transaksi baru)
+--   'jurnal' = menyerap baris E-toll yang SUDAH ADA di jurnal (bukan dari
+--              premi_driver), sehingga total per akun 100% tidak berubah.
+--              Ini yang dipakai untuk backfill historis.
+-- _rebuild_kas_doc_journal(text,date,uuid) tetap ada (wrapper -> 'premi')
+-- supaya semua trigger yang sudah terpasang tidak perlu diubah.
+-- Aman diulang (CREATE OR REPLACE).
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public._rebuild_kas_doc_journal_ex(
+    p_bukti text,
+    p_tanggal date,
+    p_entity uuid,
+    p_etoll_mode text DEFAULT 'premi')
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+AS $function$
+DECLARE
+    v_key         text;
+    v_acc_default uuid;
+    v_expense     uuid;
+    v_card        uuid;
+    v_head        record;
+    v_journal     uuid;
+    v_dr          numeric := 0;
+    v_cr          numeric := 0;
+    v_n           int := 0;
+    v_et_total    numeric := 0;
+    v_et_lines    jsonb := '[]'::jsonb;
+    v_et_premi    int;
+    v_et_driver   text;
+    v_et_polisi   text;
+    v_et_user     text;
+    v_desc        text;
+    v_user        text;
+BEGIN
+    v_key := 'KASDOC:' || COALESCE(p_bukti, '')
+             || ':' || p_tanggal::text
+             || ':' || COALESCE(p_entity::text, '-');
+
+    v_acc_default := NULL;
+    SELECT value::uuid INTO v_acc_default
+      FROM public.app_settings WHERE key = 'KAS_DEFAULT_ACCOUNT_ID';
+    IF v_acc_default IS NULL THEN
+        SELECT id INTO v_acc_default FROM public.accounts WHERE code = '111001';
+    END IF;
+
+    SELECT id INTO v_expense FROM public.accounts WHERE code = '520004';
+    SELECT id INTO v_card    FROM public.accounts WHERE code = '112009';
+
+    -- Header: baris kas pertama dokumen (kalau ada)
+    SELECT * INTO v_head
+      FROM public.kas_harian
+     WHERE bukti_transaksi IS NOT DISTINCT FROM p_bukti
+       AND tanggal = p_tanggal
+       AND entity_id IS NOT DISTINCT FROM p_entity
+     ORDER BY urutan NULLS LAST, created_at
+     LIMIT 1;
+
+    IF lower(COALESCE(p_etoll_mode, 'premi')) = 'jurnal' THEN
+        -- MODE HISTORIS: pakai baris E-toll yang sudah ada di jurnal
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                   'account_id',  d.account_id,
+                   'debit',       COALESCE(d.debit, 0),
+                   'credit',      COALESCE(d.credit, 0),
+                   'description', LEFT(COALESCE(d.description, 'E-toll'), 500))), '[]'::jsonb)
+          INTO v_et_lines
+          FROM public.journals j
+          JOIN public.journal_details d ON d.journal_id = j.id
+         WHERE j.posting_key LIKE 'ETOLL:%'
+           AND j.reference IS NOT DISTINCT FROM p_bukti
+           AND j.tanggal = p_tanggal
+           AND j.entity_id IS NOT DISTINCT FROM p_entity;
+
+        v_et_total := 0;
+        IF jsonb_array_length(v_et_lines) > 0 THEN
+            v_desc := LEFT('Biaya E-toll ' || COALESCE(p_bukti, ''), 500);
+        END IF;
+    ELSE
+        -- MODE TRANSAKSI BARU: E-toll non-tunai dari premi_driver
+        SELECT COALESCE(SUM(pd.biaya_etoll), 0),
+               MIN(pd.id),
+               (ARRAY_AGG(pd.driver    ORDER BY pd.id))[1],
+               (ARRAY_AGG(pd.no_polisi ORDER BY pd.id))[1],
+               (ARRAY_AGG(pd.user_id   ORDER BY pd.id))[1]
+          INTO v_et_total, v_et_premi, v_et_driver, v_et_polisi, v_et_user
+          FROM public.premi_driver pd
+         WHERE pd.no_premi_driver IS NOT DISTINCT FROM p_bukti
+           AND pd.tanggal = p_tanggal
+           AND pd.entity_id IS NOT DISTINCT FROM p_entity
+           AND COALESCE(pd.biaya_etoll, 0) > 0;
+
+        IF v_expense IS NULL OR v_card IS NULL THEN
+            v_et_total := 0;
+        END IF;
+    END IF;
+
+    -- Hapus jurnal lama dokumen ini:
+    --   a) jurnal dokumen (posting_key KASDOC:...)
+    --   b) jurnal per-baris gaya lama (source_id = id baris kas dokumen ini)
+    --   c) jurnal E-toll terpisah (ETOLL:<premi_driver.id>)
+    -- Baris skip_journal dikecualikan supaya jurnal manual tidak ikut terhapus.
+    DELETE FROM public.journals j
+     WHERE j.source_type = 'KAS_HARIAN'
+       AND ( j.posting_key = v_key
+             OR j.source_id IN (
+                    SELECT kh.id::text
+                      FROM public.kas_harian kh
+                     WHERE kh.bukti_transaksi IS NOT DISTINCT FROM p_bukti
+                       AND kh.tanggal = p_tanggal
+                       AND kh.entity_id IS NOT DISTINCT FROM p_entity
+                       AND NOT COALESCE(kh.skip_journal, false) ) );
+
+    DELETE FROM public.journals j
+     WHERE j.posting_key IN (
+              SELECT 'ETOLL:' || pd.id::text
+                FROM public.premi_driver pd
+               WHERE pd.no_premi_driver IS NOT DISTINCT FROM p_bukti
+                 AND pd.tanggal = p_tanggal
+                 AND pd.entity_id IS NOT DISTINCT FROM p_entity );
+
+    -- Tidak ada baris kas DAN tidak ada e-toll -> tidak ada jurnal
+    IF v_head.id IS NULL
+       AND COALESCE(v_et_total, 0) <= 0
+       AND jsonb_array_length(v_et_lines) = 0 THEN
+        RETURN 0;
+    END IF;
+
+    IF v_head.id IS NOT NULL THEN
+        v_desc := LEFT(COALESCE(NULLIF(v_head.keterangan, ''),
+                                NULLIF(v_head.kategori, ''),
+                                'Kas Harian ' || COALESCE(p_bukti, '')), 500);
+        v_user := v_head.user_id;
+    ELSE
+        v_desc := LEFT(COALESCE(v_desc,
+                       'Biaya E-toll ' || COALESCE(v_et_driver, '')
+                       || ' ' || COALESCE(v_et_polisi, '')), 500);
+        v_user := v_et_user;
+    END IF;
+
+    INSERT INTO public.journals
+        (id, tanggal, description, reference, created_at, entity_id,
+         source_type, source_id, posting_key, posted_at, posted_by, user_id)
+    VALUES
+        (gen_random_uuid(), p_tanggal, v_desc, p_bukti, now(), p_entity,
+         'KAS_HARIAN', NULL, v_key, now(),
+         COALESCE((SELECT cu.name FROM public.custom_users cu
+                    WHERE cu.id = v_user), v_user),
+         v_user)
+    RETURNING id INTO v_journal;
+
+    WITH k AS (
+        SELECT kh.id, kh.jenis_transaksi, kh.nominal, kh.keterangan,
+               kh.kategori, kh.sumber_tabel,
+               COALESCE(kh.akun_sumber_id, v_acc_default) AS kas_acc
+          FROM public.kas_harian kh
+         WHERE kh.bukti_transaksi IS NOT DISTINCT FROM p_bukti
+           AND kh.tanggal = p_tanggal
+           AND kh.entity_id IS NOT DISTINCT FROM p_entity
+           AND COALESCE(kh.nominal, 0) > 0
+           AND NOT COALESCE(kh.skip_journal, false)
+    ),
+    res AS (
+        SELECT k.*,
+               COALESCE(
+                   (SELECT m.account_id FROM public.kas_harian_akun_mapping m
+                     WHERE COALESCE(m.sumber_tabel,'') = COALESCE(k.sumber_tabel,'')
+                       AND m.kategori = k.kategori
+                       AND m.jenis_transaksi = k.jenis_transaksi
+                     LIMIT 1),
+                   (SELECT m.account_id FROM public.kas_harian_akun_mapping m
+                     WHERE m.sumber_tabel IS NULL
+                       AND m.kategori = k.kategori
+                       AND m.jenis_transaksi = k.jenis_transaksi
+                     LIMIT 1),
+                   (SELECT p.account_id FROM public.kas_harian_pola_akun p
+                     WHERE position(lower(p.pola) in lower(COALESCE(k.keterangan,''))) > 0
+                     ORDER BY char_length(p.pola) DESC
+                     LIMIT 1),
+                   (SELECT a.id FROM public.accounts a
+                     WHERE a.code = CASE WHEN k.jenis_transaksi = 'debet'
+                                         THEN '410013' ELSE '610034' END)
+               ) AS lawan_acc
+          FROM k
+    ),
+    kas_set AS (SELECT DISTINCT kas_acc FROM res),
+    lines AS (
+        SELECT res.kas_acc AS account_id,
+               CASE WHEN res.jenis_transaksi = 'debet' THEN res.nominal ELSE 0 END AS dr,
+               CASE WHEN res.jenis_transaksi = 'debet' THEN 0 ELSE res.nominal END AS cr,
+               res.keterangan
+          FROM res
+        UNION ALL
+        SELECT res.lawan_acc,
+               CASE WHEN res.jenis_transaksi = 'debet' THEN 0 ELSE res.nominal END,
+               CASE WHEN res.jenis_transaksi = 'debet' THEN res.nominal ELSE 0 END,
+               res.keterangan
+          FROM res
+        UNION ALL
+        -- E-toll NON-TUNAI (FLEET FLAZZ) ikut dalam jurnal dokumen yang sama
+        SELECT v_expense, v_et_total, 0::numeric,
+               'Biaya E-toll ' || COALESCE(p_bukti, '')
+          WHERE COALESCE(v_et_total, 0) > 0
+        UNION ALL
+        SELECT v_card, 0::numeric, v_et_total,
+               'FLEET FLAZZ ' || COALESCE(p_bukti, '')
+          WHERE COALESCE(v_et_total, 0) > 0
+        UNION ALL
+        -- MODE HISTORIS: baris E-toll yang sudah ada, dipindahkan apa adanya
+        SELECT (e->>'account_id')::uuid,
+               COALESCE((e->>'debit')::numeric, 0),
+               COALESCE((e->>'credit')::numeric, 0),
+               COALESCE(e->>'description', 'E-toll')
+          FROM jsonb_array_elements(v_et_lines) e
+    ),
+    agg AS (
+        SELECT account_id,
+               SUM(dr) AS dr,
+               SUM(cr) AS cr,
+               string_agg(DISTINCT NULLIF(keterangan, ''), '; ') AS ket
+          FROM lines
+         GROUP BY account_id
+    ),
+    fin AS (
+        -- 1) AKUN KAS: hanya SEKALI, nilai NETO (tidak ada kas masuk fiktif)
+        SELECT a.account_id,
+               GREATEST(a.dr - a.cr, 0) AS dr,
+               GREATEST(a.cr - a.dr, 0) AS cr,
+               'Kas neto ' || COALESCE(p_bukti, '') AS ket
+          FROM agg a
+         WHERE a.account_id IN (SELECT kas_acc FROM kas_set)
+        UNION ALL
+        -- 2) AKUN LAIN: tetap BRUTO, dipecah per sisi (constraint debit/kredit)
+        SELECT a.account_id, a.dr, 0::numeric, LEFT(COALESCE(a.ket, ''), 500)
+          FROM agg a
+         WHERE a.account_id NOT IN (SELECT kas_acc FROM kas_set)
+           AND a.dr > 0
+        UNION ALL
+        SELECT a.account_id, 0::numeric, a.cr, LEFT(COALESCE(a.ket, ''), 500)
+          FROM agg a
+         WHERE a.account_id NOT IN (SELECT kas_acc FROM kas_set)
+           AND a.cr > 0
+    )
+    INSERT INTO public.journal_details (journal_id, account_id, debit, credit, description)
+    SELECT v_journal, f.account_id, f.dr, f.cr, COALESCE(f.ket, '')
+      FROM fin f
+     WHERE f.dr > 0 OR f.cr > 0;
+
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+
+    IF v_n = 0 THEN
+        DELETE FROM public.journals WHERE id = v_journal;
+        RETURN 0;
+    END IF;
+
+    SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0)
+      INTO v_dr, v_cr
+      FROM public.journal_details WHERE journal_id = v_journal;
+
+    IF abs(v_dr - v_cr) > 0.01 THEN
+        RAISE EXCEPTION 'Jurnal kas % tidak seimbang (debet %, kredit %)',
+            p_bukti, v_dr, v_cr;
+    END IF;
+
+    RETURN v_n;
+END
+$function$;
+
+-- Wrapper lama: tetap ada supaya semua trigger tidak perlu diubah
+CREATE OR REPLACE FUNCTION public._rebuild_kas_doc_journal(
+    p_bukti text, p_tanggal date, p_entity uuid)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+AS $function$
+BEGIN
+    RETURN public._rebuild_kas_doc_journal_ex(p_bukti, p_tanggal, p_entity, 'premi');
+END $function$;
+
+GRANT EXECUTE ON FUNCTION public._rebuild_kas_doc_journal_ex(text, date, uuid, text)
+    TO authenticated, service_role;
+
+-- Verifikasi penutup
+SELECT 'fungsi _rebuild_kas_doc_journal_ex' AS objek,
+       to_regprocedure('public._rebuild_kas_doc_journal_ex(text,date,uuid,text)')::text AS ada
+UNION ALL
+SELECT 'wrapper _rebuild_kas_doc_journal',
+       to_regprocedure('public._rebuild_kas_doc_journal(text,date,uuid)')::text;

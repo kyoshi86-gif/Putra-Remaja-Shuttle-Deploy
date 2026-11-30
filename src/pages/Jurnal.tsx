@@ -15,7 +15,7 @@ import { toWIBDateString, getWIBTimestampFromUTC, toWIBTimeString } from "../uti
 import { FiDownload, FiPrinter } from "react-icons/fi";
 import { exportTableToExcel, type ColumnConfig } from "../utils/exportTableToExcel";
 import MoneyInput from "../components/common/MoneyInput";
-import AccountSearchSelect from "../components/common/AccountSearchSelect";
+import SearchableSelect from "../components/common/SearchableSelect";
 
 // ================= TYPES =================
 type Journal = {
@@ -27,6 +27,7 @@ type Journal = {
   created_at: string;
   updated_at: string;
   user_id: string;
+  posted_by: string | null;
   entity_id: string;
 
   journal_details?: {
@@ -63,10 +64,24 @@ export default function Jurnal() {
     id: string;
     code: string;
     name: string;
+    is_posting?: boolean;
+    is_summary?: boolean;
+    is_active?: boolean;
   };
 
   const [entities, setEntities] = useState<Entity[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+
+  // opsi akun untuk combobox pencarian (hanya akun posting)
+  // Hanya akun yang boleh diposting: is_posting = true, is_summary = false,
+  // is_active = true. Akun tipe summary (judul/header akun) disembunyikan.
+  const coaOptions = accounts
+    .filter((a) => a.is_posting === true && a.is_summary !== true)
+    .map((a) => ({
+      value: a.id,
+      label: `${a.code} - ${a.name}`,
+      searchText: `${a.code} ${a.name}`,
+    }));
 
   const [editId, setEditId] = useState<string | null>(null);
 
@@ -115,8 +130,13 @@ export default function Jurnal() {
   const [rows, setRows] = useState<RowType[]>(defaultRows);
 
   const loadAccounts = async () => {
-    const { data } = await supabase.from("accounts").select("*");
-    setAccounts(data || []);
+    const { data } = await supabase
+      .from("accounts")
+      .select("id, code, name, is_posting, is_summary, is_active")
+      .eq("is_active", true)
+      .eq("is_posting", true)
+      .order("code");
+    setAccounts((data || []) as Account[]);
   };
 
   useEffect(() => {
@@ -477,7 +497,6 @@ export default function Jurnal() {
   const handleExportExcel = () => {
     type ExcelRow = {
       tanggal: string;
-      waktu: string;
       referensi: string;
       keterangan: string;
       debit: number | string;
@@ -491,7 +510,6 @@ export default function Jurnal() {
     filtered.forEach((j) => {
       rowsExcel.push({
         tanggal: new Date(j.tanggal).toLocaleDateString("id-ID"),
-        waktu: toWIBTimeString(j.waktu),
         referensi: j.reference,
         keterangan: "",
         debit: "",
@@ -503,7 +521,6 @@ export default function Jurnal() {
       j.journal_details?.forEach((d) => {
         rowsExcel.push({
           tanggal: "",
-          waktu: "",
           referensi: `${d.account?.code} ${d.account?.name}`,
           keterangan: d.description,
           debit: d.debit || "",
@@ -516,7 +533,6 @@ export default function Jurnal() {
 
     const columns: ColumnConfig[] = [
       { label: "Tanggal", key: "tanggal" },
-      { label: "Waktu", key: "waktu" },
       { label: "No Referensi", key: "referensi" },
       { label: "Keterangan", key: "keterangan" },
       { label: "Debit", key: "debit" },
@@ -778,13 +794,12 @@ export default function Jurnal() {
       </div>
 
       {/* ================= TABLE ================= */}
-      <div className="w-full pr-8">
+      <div className="w-full">
         <table className="w-full table-auto border border-gray-300 text-sm">
           <thead className="bg-gray-500 text-white">
             <tr>
               <th className="border p-2 w-[80px]">Aksi</th>
               <th className="border p-2">Tanggal</th>
-              <th className="border p-2">Waktu</th>
               <th className="border p-2">No Referensi</th>
               <th className="border p-2">Keterangan</th>
               <th className="border p-2">Debit</th>
@@ -797,13 +812,13 @@ export default function Jurnal() {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={9} className="text-center py-3">
+                <td colSpan={8} className="text-center py-3">
                   Memuat...
                 </td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={9} className="text-center py-3">
+                <td colSpan={8} className="text-center py-3">
                   Tidak ada data
                 </td>
               </tr>
@@ -815,7 +830,6 @@ export default function Jurnal() {
                       key={d.id}
                       className="hover:bg-yellow-100 transition text-sm"
                     >
-                      <td className="border p-2"></td>
                       <td className="border p-2"></td>
                       <td className="border p-2"></td>
 
@@ -868,9 +882,6 @@ export default function Jurnal() {
                         : ""}
                     </td>
 
-                    <td className="tengah p-2 border">
-                      {row.waktu ? toWIBTimeString(row.waktu) : ""}
-                    </td>
 
                     <td className="border p-2 align-top font-semibold">
                       {row.reference}
@@ -881,7 +892,7 @@ export default function Jurnal() {
                     <td className="border p-2"></td>
 
                     <td className="border p-2 align-top">
-                      {row.user_id}
+                      {row.user_id || row.posted_by}
                     </td>
 
                     <td className="tengah p-2 border">
@@ -953,11 +964,15 @@ export default function Jurnal() {
                   />
 
                   {/* AKUN */}
-                  <AccountSearchSelect
-                    accounts={accounts}
-                    value={row.account_id}
-                    onChange={(id) => updateRow(i, "account_id", id)}
-                  />
+                  <div className="w-[300px] shrink-0">
+                    <SearchableSelect
+                      options={coaOptions}
+                      value={row.account_id}
+                      onChange={(id) => updateRow(i, "account_id", id)}
+                      placeholder="Cari kode / nama akun…"
+                      emptyMessage="Akun tidak ditemukan."
+                    />
+                  </div>
 
                   {/* DEBIT */}
                   <MoneyInput

@@ -142,7 +142,7 @@ export default function JadwalMaintenancePage() {
               <input
                 inputMode="numeric"
                 defaultValue={r.next_odometer != null ? Number(r.next_odometer).toLocaleString("id-ID") : ""}
-                placeholder="diisi saat validasi bila masih kosong"
+                placeholder="jadwal odometer berikutnya"
                 key={r.id + "-nextodo"}
                 onFocus={(e) => { e.currentTarget.value = e.currentTarget.value.replace(/\D/g, ""); }}
                 onBlur={(e) => {

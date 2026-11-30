@@ -130,6 +130,12 @@
         "component": "AccountMapping"
       },
       {
+        "label": "Mapping Akun Kas Harian",
+        "access": "Accounting -> Akun Mapping",
+        "path": "/mapping-akun-kas-harian",
+        "component": "accounting/kas-harian-mapping/KasHarianMappingPage"
+      },
+      {
         "label": "Chart of Accounts",
         "access": "Accounting -> Chart of Accounts",
         "path": "/coa",

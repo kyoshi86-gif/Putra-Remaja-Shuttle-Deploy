@@ -62,6 +62,7 @@ export function useBiayaLangsung() {
           .select("id, code, name")
           .eq("account_type", "expense")
           .eq("is_active", true)
+          .eq("is_posting", true)
           .order("code", { ascending: true }),
         supabase
           .from("purchase_settlement_methods")

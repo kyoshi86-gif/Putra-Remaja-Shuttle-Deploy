@@ -8,6 +8,7 @@ import {
   formatReportDisplayDate,
 } from "@/utils/exportReport";
 import { printReport } from "@/utils/printReport";
+import { getWIBTimestampFromUTC } from "@/utils/time";
 import { getCustomUser } from "@/lib/authUser";
 
 type Account = {
@@ -25,6 +26,7 @@ type Entity = {
 
 type JournalDetail = {
   id: string;
+  account_id: string | null;
   debit: number | null;
   credit: number | null;
   description: string | null;
@@ -40,8 +42,42 @@ type Journal = {
   journal_details: JournalDetail[];
 };
 
+type JournalDetailFull = {
+  id: string;
+  account_id: string | null;
+  debit: number | null;
+  credit: number | null;
+  description: string | null;
+  accounts: { code: string; name: string } | null;
+};
+
+type JournalFull = {
+  id: string;
+  tanggal: string;
+  waktu: string | null;
+  reference: string | null;
+  description: string | null;
+  entity_id: string | null;
+  posted_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  journal_details: JournalDetailFull[];
+};
+
+type LedgerLine = {
+  id: string;
+  journalId: string;
+  tanggal: string;
+  waktu: string | null;
+  reference: string | null;
+  description: string;
+  debit: number;
+  credit: number;
+};
+
 type LedgerEntry = {
   id: string;
+  journalId: string;
   tanggal: string;
   waktu: string | null;
   reference: string | null;
@@ -57,6 +93,18 @@ const formatCurrency = (value: number) =>
     maximumFractionDigits: 2,
   }).format(value);
 
+const formatDateId = (iso: string) => {
+  if (!iso) return "-";
+
+  const parts = iso.split("T")[0].split("-");
+
+  if (parts.length !== 3) {
+    return iso;
+  }
+
+  return `${parts[2]}-${parts[1]}-${parts[0]}`;
+};
+
 const today = new Date().toISOString().slice(0, 10);
 const firstDayOfMonth = `${today.slice(0, 8)}01`;
 
@@ -65,7 +113,7 @@ const OPENING_FETCH_SIZE = 1000;
 export default function GeneralLedgerPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
-  const [journals, setJournals] = useState<Journal[]>([]);
+  const [ledgerLines, setLedgerLines] = useState<LedgerLine[]>([]);
 
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [selectedEntityId, setSelectedEntityId] = useState("");
@@ -77,6 +125,8 @@ export default function GeneralLedgerPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [openingBalance, setOpeningBalance] = useState(0);
+  const [selectedJournal, setSelectedJournal] = useState<JournalFull | null>(null);
+  const [userCodes, setUserCodes] = useState<Record<string, string>>({});
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -121,6 +171,30 @@ export default function GeneralLedgerPage() {
     };
 
     loadMasterData();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      const { data } = await supabase.from("custom_users").select("id, name");
+
+      if (!cancelled && data) {
+        const map: Record<string, string> = {};
+
+        for (const u of data as Array<{ id: string; name: string | null }>) {
+          if (u.name) {
+            map[u.name] = String(u.id);
+          }
+        }
+
+        setUserCodes(map);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   /*
@@ -217,15 +291,14 @@ export default function GeneralLedgerPage() {
   }, [selectedAccountId, selectedEntityId, startDate, endDate, accounts]);
 
   /*
-   * Ambil data Buku Besar yang sedang ditampilkan.
-   *
-   * Berbeda dengan kode lama:
-   * - tanggal difilter langsung di database
-   * - hanya halaman aktif yang diambil
-   * - count exact digunakan untuk pagination
+   * Ambil SELURUH baris buku besar untuk akun + rentang tanggal terpilih.
+   * Paginasi tabel dilakukan di sisi klien dari satu daftar yang sama,
+   * sehingga saldo awal halaman N selalu = saldo akhir halaman N-1.
    */
   useEffect(() => {
-    const loadLedgerData = async () => {
+    let cancelled = false;
+
+    const loadLedgerLines = async () => {
       if (
         masterLoading ||
         !selectedAccountId ||
@@ -233,7 +306,7 @@ export default function GeneralLedgerPage() {
         !endDate ||
         startDate > endDate
       ) {
-        setJournals([]);
+        setLedgerLines([]);
         setTotal(0);
         return;
       }
@@ -242,10 +315,15 @@ export default function GeneralLedgerPage() {
       setError(null);
 
       try {
-        let query = supabase
-          .from("journals")
-          .select(
-            `
+        const PAGE = 1000;
+        let offset = 0;
+        const collected: LedgerLine[] = [];
+
+        while (true) {
+          let query = supabase
+            .from("journals")
+            .select(
+              `
               id,
               tanggal,
               waktu,
@@ -254,68 +332,99 @@ export default function GeneralLedgerPage() {
               entity_id,
               journal_details!inner (
                 id,
+                account_id,
                 debit,
                 credit,
                 description
               )
             `,
-            {
-              count: "exact",
-            },
-          )
-          .eq("journal_details.account_id", selectedAccountId)
-          .gte("tanggal", startDate)
-          .lte("tanggal", endDate)
-          .order("tanggal", {
-            ascending: true,
-          })
-          .order("waktu", {
-            ascending: true,
-          });
+            )
+            .eq("journal_details.account_id", selectedAccountId)
+            .gte("tanggal", startDate)
+            .lte("tanggal", endDate)
+            .order("tanggal", { ascending: true })
+            .order("waktu", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + PAGE - 1);
 
-        if (selectedEntityId) {
-          query = query.eq("entity_id", selectedEntityId);
+          if (selectedEntityId) {
+            query = query.eq("entity_id", selectedEntityId);
+          }
+
+          const { data, error: journalError } = await query;
+
+          if (journalError) {
+            throw journalError;
+          }
+
+          const rows = (data ?? []) as Journal[];
+
+          for (const journal of rows) {
+            for (const detail of journal.journal_details ?? []) {
+              if (detail.account_id && detail.account_id !== selectedAccountId) {
+                continue;
+              }
+
+              collected.push({
+                id: detail.id,
+                journalId: journal.id,
+                tanggal: journal.tanggal,
+                waktu: journal.waktu,
+                reference: journal.reference,
+                description:
+                  detail.description || journal.description || "-",
+                debit: Number(detail.debit ?? 0),
+                credit: Number(detail.credit ?? 0),
+              });
+            }
+          }
+
+          if (rows.length < PAGE) {
+            break;
+          }
+
+          offset += PAGE;
         }
 
-        const from = (page - 1) * pageSize;
+        collected.sort((a, b) =>
+          `${a.tanggal} ${a.waktu ?? "00:00:00"} ${a.id}`.localeCompare(
+            `${b.tanggal} ${b.waktu ?? "00:00:00"} ${b.id}`,
+          ),
+        );
 
-        const to = from + pageSize - 1;
-
-        query = query.range(from, to);
-
-        const { data, error: journalError, count } = await query;
-
-        if (journalError) {
-          throw journalError;
+        if (!cancelled) {
+          setLedgerLines(collected);
+          setTotal(collected.length);
         }
-
-        setJournals((data ?? []) as Journal[]);
-
-        setTotal(count ?? 0);
       } catch (journalError) {
         console.error("Gagal memuat Buku Besar:", journalError);
 
-        setError(
-          journalError instanceof Error
-            ? `Gagal memuat Buku Besar: ${journalError.message}`
-            : "Gagal memuat Buku Besar.",
-        );
-
-        setJournals([]);
-        setTotal(0);
+        if (!cancelled) {
+          setError(
+            journalError instanceof Error
+              ? `Gagal memuat Buku Besar: ${journalError.message}`
+              : "Gagal memuat Buku Besar.",
+          );
+          setLedgerLines([]);
+          setTotal(0);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
-    loadLedgerData();
+    void loadLedgerLines();
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     selectedAccountId,
     selectedEntityId,
     startDate,
     endDate,
-    page,
-    pageSize,
     masterLoading,
   ]);
 
@@ -325,6 +434,40 @@ export default function GeneralLedgerPage() {
   useEffect(() => {
     setPage(1);
   }, [selectedAccountId, selectedEntityId, startDate, endDate]);
+
+  /*
+   * Saldo awal halaman aktif = saldo sebelum periode + mutasi baris
+   * sebelum offset halaman ini. Sumber datanya SATU daftar yang juga
+   * dipakai tabel, jadi tidak mungkin melenceng dari saldo akhir halaman
+   * sebelumnya.
+   */
+  const pageOpeningBalance = useMemo(() => {
+    const from = (page - 1) * pageSize;
+
+    if (from <= 0) {
+      return openingBalance;
+    }
+
+    let balance = openingBalance;
+
+    for (const line of ledgerLines.slice(0, from)) {
+      balance += getBalanceChangeForAccount(
+        line.debit,
+        line.credit,
+        selectedAccountId,
+        accounts,
+      );
+    }
+
+    return balance;
+  }, [
+    ledgerLines,
+    page,
+    pageSize,
+    openingBalance,
+    selectedAccountId,
+    accounts,
+  ]);
 
   useEffect(() => {
     const maxPage = Math.max(1, Math.ceil(total / pageSize));
@@ -358,56 +501,32 @@ export default function GeneralLedgerPage() {
       };
     }
 
-    let runningBalance = openingBalance;
+    const from = (page - 1) * pageSize;
+    const pageLines = ledgerLines.slice(from, from + pageSize);
 
-    const allEntries = journals
-      .flatMap((journal) =>
-        (journal.journal_details ?? []).map((detail) => ({
-          id: detail.id,
-          tanggal: journal.tanggal,
-          waktu: journal.waktu,
-          reference: journal.reference,
-          description: detail.description || journal.description || "-",
-          debit: Number(detail.debit ?? 0),
-          credit: Number(detail.credit ?? 0),
-        })),
-      )
-      .sort((a, b) => {
-        const first = `${a.tanggal} ${a.waktu ?? "00:00:00"}`;
+    let runningBalance = pageOpeningBalance;
 
-        const second = `${b.tanggal} ${b.waktu ?? "00:00:00"}`;
+    const entries: LedgerEntry[] = pageLines.map((line) => {
+      runningBalance += getBalanceChange(line.debit, line.credit);
 
-        return first.localeCompare(second);
-      });
-
-    const entries = allEntries.map((entry) => {
-      runningBalance += getBalanceChange(entry.debit, entry.credit);
-
-      return {
-        ...entry,
-        balance: runningBalance,
-      };
+      return { ...line, balance: runningBalance };
     });
 
     return {
-      openingBalance,
+      openingBalance: pageOpeningBalance,
       entries,
-      totalDebit: entries.reduce(
-        (totalValue, entry) => totalValue + entry.debit,
-        0,
-      ),
-      totalCredit: entries.reduce(
-        (totalValue, entry) => totalValue + entry.credit,
-        0,
-      ),
+      totalDebit: entries.reduce((totalValue, entry) => totalValue + entry.debit, 0),
+      totalCredit: entries.reduce((totalValue, entry) => totalValue + entry.credit, 0),
     };
   }, [
-    journals,
+    ledgerLines,
     normalBalance,
     selectedAccountId,
     startDate,
     endDate,
-    openingBalance,
+    pageOpeningBalance,
+    page,
+    pageSize,
   ]);
 
   const formatBalance = (value: number) => {
@@ -418,10 +537,34 @@ export default function GeneralLedgerPage() {
     return formatCurrency(value);
   };
 
-  const endingBalance =
-    ledger.openingBalance +
-    ledger.totalDebit * (normalBalance === "D" ? 1 : -1) +
-    ledger.totalCredit * (normalBalance === "D" ? -1 : 1);
+  /*
+   * Saldo akhir seluruh periode (bukan hanya halaman aktif).
+   * Dipakai untuk baris Saldo Akhir di tabel, export, dan cetak.
+   */
+  const overallDebit = useMemo(
+    () => ledgerLines.reduce((sum, line) => sum + line.debit, 0),
+    [ledgerLines],
+  );
+
+  const overallCredit = useMemo(
+    () => ledgerLines.reduce((sum, line) => sum + line.credit, 0),
+    [ledgerLines],
+  );
+
+  const endingBalance = useMemo(() => {
+    let balance = openingBalance;
+
+    for (const line of ledgerLines) {
+      balance += getBalanceChangeForAccount(
+        line.debit,
+        line.credit,
+        selectedAccountId,
+        accounts,
+      );
+    }
+
+    return balance;
+  }, [ledgerLines, openingBalance, selectedAccountId, accounts]);
 
   const fetchAllFilteredLedgerEntries = async (): Promise<LedgerEntry[]> => {
     if (!selectedAccountId || !startDate || !endDate || startDate > endDate) {
@@ -481,6 +624,7 @@ export default function GeneralLedgerPage() {
         for (const detail of journal.journal_details ?? []) {
           allEntries.push({
             id: detail.id,
+            journalId: journal.id,
             tanggal: journal.tanggal,
             waktu: journal.waktu,
             reference: journal.reference,
@@ -536,13 +680,16 @@ export default function GeneralLedgerPage() {
           credit: 0,
           balance: openingBalance,
         },
-        ...rows,
+        ...rows.map((row) => ({
+          ...row,
+          tanggal: formatDateId(row.tanggal),
+        })),
         {
           tanggal: "",
           reference: "",
           description: "Saldo Akhir",
-          debit: ledger.totalDebit,
-          credit: ledger.totalCredit,
+          debit: overallDebit,
+          credit: overallCredit,
           balance: endingBalance,
         },
       ];
@@ -613,13 +760,16 @@ export default function GeneralLedgerPage() {
           credit: 0,
           balance: openingBalance,
         },
-        ...rows,
+        ...rows.map((row) => ({
+          ...row,
+          tanggal: formatDateId(row.tanggal),
+        })),
         {
           tanggal: "",
           reference: "",
           description: "Saldo Akhir",
-          debit: ledger.totalDebit,
-          credit: ledger.totalCredit,
+          debit: overallDebit,
+          credit: overallCredit,
           balance: endingBalance,
         },
       ];
@@ -680,6 +830,45 @@ export default function GeneralLedgerPage() {
       console.error("Print General Ledger gagal:", error);
 
       alert("Gagal mencetak General Ledger.");
+    }
+  };
+
+  const openJournal = async (journalId: string) => {
+    try {
+      const { data, error } = await supabase
+        .from("journals")
+        .select(
+          `
+          id,
+          tanggal,
+          waktu,
+          reference,
+          description,
+          entity_id,
+          posted_by,
+          created_at,
+          updated_at,
+          journal_details(
+            id,
+            account_id,
+            debit,
+            credit,
+            description,
+            accounts(code, name)
+          )
+        `,
+        )
+        .eq("id", journalId)
+        .single();
+
+      if (error) {
+        throw error;
+      }
+
+      setSelectedJournal(data as unknown as JournalFull);
+    } catch (err) {
+      console.error("Gagal memuat jurnal:", err);
+      alert("Gagal memuat detail jurnal.");
     }
   };
 
@@ -810,11 +999,11 @@ export default function GeneralLedgerPage() {
 
               <th className="px-4 py-3 text-left">Keterangan</th>
 
-              <th className="px-4 py-3 text-right">Debit</th>
+              <th className="px-4 py-3 text-center">Debit</th>
 
-              <th className="px-4 py-3 text-right">Kredit</th>
+              <th className="px-4 py-3 text-center">Kredit</th>
 
-              <th className="px-4 py-3 text-right">Saldo</th>
+              <th className="px-4 py-3 text-center">Saldo</th>
             </tr>
           </thead>
 
@@ -850,11 +1039,25 @@ export default function GeneralLedgerPage() {
             {!loading &&
               ledger.entries.map((entry) => (
                 <tr key={entry.id} className="border-t">
-                  <td className="px-4 py-3">{entry.tanggal}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-left">
+                    {formatDateId(entry.tanggal)}
+                  </td>
 
-                  <td className="px-4 py-3">{entry.reference || "-"}</td>
+                  <td className="px-4 py-3 text-left">
+                    {entry.reference ? (
+                      <button
+                        type="button"
+                        onClick={() => openJournal(entry.journalId)}
+                        className="inline-flex items-center gap-1 rounded font-medium text-blue-600 hover:text-blue-800 hover:underline"
+                      >
+                        {entry.reference}
+                      </button>
+                    ) : (
+                      "-"
+                    )}
+                  </td>
 
-                  <td className="px-4 py-3">{entry.description}</td>
+                  <td className="px-4 py-3 text-left">{entry.description}</td>
 
                   <td className="px-4 py-3 text-right">
                     {entry.debit ? formatCurrency(entry.debit) : ""}
@@ -877,11 +1080,11 @@ export default function GeneralLedgerPage() {
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {ledger.totalDebit ? formatCurrency(ledger.totalDebit) : ""}
+                  {overallDebit ? formatCurrency(overallDebit) : ""}
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {ledger.totalCredit ? formatCurrency(ledger.totalCredit) : ""}
+                  {overallCredit ? formatCurrency(overallCredit) : ""}
                 </td>
 
                 <td className="px-4 py-3 text-right">
@@ -910,6 +1113,155 @@ export default function GeneralLedgerPage() {
           setPage(1);
         }}
       />
+
+      {selectedJournal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-lg bg-white shadow-xl">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-800">
+                  Detail Jurnal
+                </h3>
+
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Rincian transaksi jurnal
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedJournal(null)}
+                className="-mr-1 -mt-1 rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600"
+                aria-label="Tutup"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 border-b border-slate-100 px-5 py-4 sm:grid-cols-4">
+              <div>
+                <p className="text-xs text-slate-400">Tanggal</p>
+                <p className="mt-0.5 text-sm font-bold text-slate-800">
+                  {formatDateId(selectedJournal.tanggal)}
+                </p>
+              </div>
+
+              <div>
+                <p className="text-xs text-slate-400">No. Referensi</p>
+                <p className="mt-0.5 text-sm font-bold text-slate-800">
+                  {selectedJournal.reference || "-"}
+                </p>
+              </div>
+
+              <div>
+                <p className="text-xs text-slate-400">Tanggal &amp; Jam Updated</p>
+                <p className="mt-0.5 text-sm font-bold text-slate-800">
+                  {getWIBTimestampFromUTC(selectedJournal.updated_at ?? selectedJournal.created_at ?? "")}
+                </p>
+              </div>
+
+              <div>
+                <p className="text-xs text-slate-400">Input Oleh</p>
+                <p className="mt-0.5 text-sm font-bold text-slate-800">
+                  {userCodes[selectedJournal.posted_by ?? ""] ?? selectedJournal.posted_by ?? "-"}
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2.5 text-center font-semibold">
+                      Kode Akun
+                    </th>
+                    <th className="px-4 py-2.5 text-center font-semibold">
+                      Nama Akun
+                    </th>
+                    <th className="px-4 py-2.5 text-center font-semibold">
+                      Keterangan
+                    </th>
+                    <th className="px-4 py-2.5 text-right font-semibold">
+                      Debit
+                    </th>
+                    <th className="px-4 py-2.5 text-right font-semibold">
+                      Kredit
+                    </th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {(selectedJournal.journal_details ?? []).map((detail) => (
+                    <tr
+                      key={detail.id}
+                      className="border-t border-slate-100 align-top"
+                    >
+                      <td className="whitespace-nowrap px-4 py-2.5 font-medium text-slate-800">
+                        {detail.accounts?.code || "-"}
+                      </td>
+
+                      <td className="px-4 py-2.5 text-slate-700">
+                        {detail.accounts?.name || "-"}
+                      </td>
+
+                      <td className="px-4 py-2.5 text-slate-600">
+                        {detail.description || "-"}
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-slate-800">
+                        {detail.debit ? formatCurrency(Number(detail.debit)) : ""}
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-slate-800">
+                        {detail.credit ? formatCurrency(Number(detail.credit)) : ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+
+                <tfoot className="bg-slate-100 text-sm">
+                  <tr>
+                    <td
+                      colSpan={3}
+                      className="px-4 py-3 text-center font-semibold text-slate-700"
+                    >
+                      Total
+                    </td>
+
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
+                      {formatCurrency(
+                        selectedJournal.journal_details.reduce(
+                          (sum, d) => sum + Number(d.debit ?? 0),
+                          0,
+                        ),
+                      )}
+                    </td>
+
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-800">
+                      {formatCurrency(
+                        selectedJournal.journal_details.reduce(
+                          (sum, d) => sum + Number(d.credit ?? 0),
+                          0,
+                        ),
+                      )}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            <div className="border-t border-slate-200 px-5 py-3 text-right">
+              <button
+                type="button"
+                onClick={() => setSelectedJournal(null)}
+                className="rounded-md bg-slate-800 px-5 py-2 text-sm font-semibold text-white hover:bg-slate-900"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
