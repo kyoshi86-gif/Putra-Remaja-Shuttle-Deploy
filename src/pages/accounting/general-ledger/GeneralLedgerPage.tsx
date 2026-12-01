@@ -1171,10 +1171,10 @@ export default function GeneralLedgerPage() {
                     <th className="px-4 py-2.5 text-center font-semibold">
                       Kode Akun
                     </th>
-                    <th className="px-4 py-2.5 text-center font-semibold">
+                    <th className="px-4 py-2.5 text-left font-semibold">
                       Nama Akun
                     </th>
-                    <th className="px-4 py-2.5 text-center font-semibold">
+                    <th className="px-4 py-2.5 text-left font-semibold">
                       Keterangan
                     </th>
                     <th className="px-4 py-2.5 text-right font-semibold">
@@ -1196,11 +1196,11 @@ export default function GeneralLedgerPage() {
                         {detail.accounts?.code || "-"}
                       </td>
 
-                      <td className="px-4 py-2.5 text-slate-700">
+                      <td className="px-4 py-2.5 text-left text-slate-700">
                         {detail.accounts?.name || "-"}
                       </td>
 
-                      <td className="px-4 py-2.5 text-slate-600">
+                      <td className="px-4 py-2.5 text-left text-slate-600">
                         {detail.description || "-"}
                       </td>
 
