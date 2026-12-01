@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
+import { getCustomUserId } from "../lib/authUser";
 import Pagination from "@/components/common/Pagination";
 import { FiEdit, FiTrash2, FiPlus } from "react-icons/fi";
 import { DateRangePicker } from "react-date-range";
@@ -30,6 +31,9 @@ type Journal = {
   user_id: string;
   posted_by: string | null;
   entity_id: string;
+
+  source_type: string | null;
+  source_id: string | null;
 
   journal_details?: {
     id: string;
@@ -87,6 +91,10 @@ export default function Jurnal() {
     }));
 
   const [editId, setEditId] = useState<string | null>(null);
+  const [editSource, setEditSource] = useState<{ type: string | null; id: string | null }>({
+    type: null,
+    id: null,
+  });
 
   const today = new Date();
 
@@ -298,6 +306,7 @@ export default function Jurnal() {
   // ================= EDIT =================
   const handleEdit = (row: Journal) => {
     setEditId(row.id); // 🔥 penting
+    setEditSource({ type: row.source_type ?? null, id: row.source_id ?? null });
 
     setTanggal(row.tanggal);
     setReference(row.reference);
@@ -411,7 +420,7 @@ export default function Jurnal() {
       let journalId = editId; // 🔥 penting
 
       // ================= INSERT / UPDATE =================
-      const userId = localStorage.getItem("user_id") || "admin"; // 🔥 ambil sekali
+      const userId = getCustomUserId() ?? "admin"; // 🔥 ambil dari custom_user
 
       if (!editId) {
         // ➕ INSERT BARU
@@ -468,10 +477,81 @@ export default function Jurnal() {
 
       if (err2) throw err2;
 
+      // ===== SINKRON BALIK → KAS HARIAN (jurnal = acuan akun) =====
+      // Jika jurnal ini berasal dari transaksi kas harian MANUAL (source_id
+      // = id kas_harian), propagasikan perubahan akun & keterangan baris
+      // lawan kembali ke kas_harian_detail, supaya edit kas harian berikutnya
+      // tidak menimpa akun yang sudah dikoreksi di jurnal.
+      if (editId && editSource.type === "KAS_HARIAN" && editSource.id) {
+        const { data: kh } = await supabase
+          .from("kas_harian")
+          .select("id, entity_id")
+          .eq("id", editSource.id)
+          .maybeSingle();
+
+        if (kh?.entity_id) {
+          // akun kas default untuk entity ini
+          let defKas: string | null = null;
+          const { data: kda } = await supabase
+            .from("kas_default_akun_entity")
+            .select("account_id")
+            .eq("entity_id", kh.entity_id)
+            .maybeSingle();
+          if (kda?.account_id) {
+            defKas = kda.account_id;
+          } else {
+            const { data: aset } = await supabase
+              .from("app_settings")
+              .select("value")
+              .eq("key", "KAS_DEFAULT_ACCOUNT_ID")
+              .maybeSingle();
+            if (aset?.value) defKas = String(aset.value);
+          }
+
+          // baris lawan = baris yang akunnya BUKAN akun kas default
+          const counterparts = rows.filter((r) => r.account_id && r.account_id !== defKas);
+
+          if (counterparts.length) {
+            const { data: existingDets } = await supabase
+              .from("kas_harian_detail")
+              .select("id")
+              .eq("kas_harian_id", editSource.id)
+              .order("created_at", { ascending: true });
+            const ex = existingDets ?? [];
+
+            for (let i = 0; i < counterparts.length; i++) {
+              const c = counterparts[i];
+              const upd = {
+                keterangan: c.desc?.trim() || null,
+                account_id: c.account_id,
+              };
+              if (i < ex.length) {
+                const { error: uerr } = await supabase
+                  .from("kas_harian_detail")
+                  .update(upd)
+                  .eq("id", ex[i].id);
+                if (uerr) throw new Error("Gagal sinkron balik ke kas harian: " + uerr.message);
+              } else {
+                const { error: ierr } = await supabase
+                  .from("kas_harian_detail")
+                  .insert({
+                    kas_harian_id: editSource.id,
+                    ...upd,
+                    nominal: Number(c.debit) || Number(c.credit) || 0,
+                    entity_id: kh.entity_id,
+                  });
+                if (ierr) throw new Error("Gagal sinkron balik ke kas harian: " + ierr.message);
+              }
+            }
+          }
+        }
+      }
+
       // ================= SUCCESS =================
       alert("✅ Jurnal berhasil disimpan");
 
       setEditId(null); // 🔥 reset mode edit
+      setEditSource({ type: null, id: null });
       setShowForm(false);
       resetForm();
       // Arahkan rentang tanggal ke tanggal jurnal yang baru disimpan agar
@@ -565,7 +645,7 @@ export default function Jurnal() {
     const printInfo = `
       ${toWIBDateString(now, "display")} 
       ${toWIBTimeString(now.toISOString())} // 
-      ${localStorage.getItem("user_id") || "admin"}
+      ${getCustomUserId() ?? "admin"}
     `;
 
     const rowsHtml = filtered
