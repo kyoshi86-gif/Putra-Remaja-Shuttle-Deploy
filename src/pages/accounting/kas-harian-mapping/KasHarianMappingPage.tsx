@@ -25,6 +25,20 @@ interface CoaOption {
   name: string;
 }
 
+// Pemetaan entity (cabang/outlet) -> akun kas default.
+// Disimpan di tabel `kas_default_akun_entity`. Entitas diambil dari tabel
+// `entities` supaya outlet yang belum punya baris tetap bisa diatur di sini.
+interface EntityOption {
+  id: string;
+  kode: string;
+  nama: string;
+}
+
+interface EntityKasRow {
+  entity_id: string;
+  account_id: string;
+}
+
 const SUMBER_LABEL: Record<string, string> = {
   uang_saku_driver: "Uang Saku Driver",
   premi_driver: "Premi Driver",
@@ -112,6 +126,9 @@ export default function KasHarianMappingPage() {
   const [rows, setRows] = useState<SumberRow[]>([]);
   const [coa, setCoa] = useState<CoaOption[]>([]);
   const [kasDefault, setKasDefault] = useState<string>("");
+  const [entities, setEntities] = useState<EntityOption[]>([]);
+  const [entityKas, setEntityKas] = useState<EntityKasRow[]>([]);
+  const [entityDraft, setEntityDraft] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -154,12 +171,22 @@ export default function KasHarianMappingPage() {
     if (data?.value) setKasDefault(String(data.value));
   }, []);
 
+  // Daftar entity (cabang/outlet) + akun kas default per entity.
+  const loadEntities = useCallback(async () => {
+    const [{ data: ent }, { data: kas }] = await Promise.all([
+      supabase.from("entities").select("id, kode, nama").order("kode"),
+      supabase.from("kas_default_akun_entity").select("entity_id, account_id"),
+    ]);
+    setEntities((ent ?? []) as EntityOption[]);
+    setEntityKas((kas ?? []) as EntityKasRow[]);
+  }, []);
+
   useEffect(() => {
     (async () => {
-      await Promise.all([loadCoa(), loadRows(), loadKasDefault()]);
+      await Promise.all([loadCoa(), loadRows(), loadKasDefault(), loadEntities()]);
       setLoading(false);
     })();
-  }, [loadCoa, loadRows, loadKasDefault]);
+  }, [loadCoa, loadRows, loadKasDefault, loadEntities]);
 
   const sourceOptions = useMemo(() => Object.entries(SUMBER_LABEL), []);
 
@@ -189,6 +216,19 @@ export default function KasHarianMappingPage() {
     }));
   }, [rows]);
 
+  const entityAccount = (entityId: string) => {
+    const draftVal = entityDraft[entityId];
+    if (draftVal !== undefined) return draftVal;
+    return entityKas.find((x) => x.entity_id === entityId)?.account_id ?? "";
+  };
+
+  const isEntityDirty = (entityId: string) => {
+    const draftVal = entityDraft[entityId];
+    if (draftVal === undefined) return false;
+    const saved = entityKas.find((x) => x.entity_id === entityId)?.account_id ?? "";
+    return draftVal !== saved;
+  };
+
   // banyaknya mapping berubah yang belum disimpan
   const pendingCount = useMemo(() => {
     let n = 0;
@@ -196,8 +236,14 @@ export default function KasHarianMappingPage() {
       if (draft[r.id] !== undefined && draft[r.id] !== r.account_id) n += 1;
     }
     if (kasDefaultDraft !== null && kasDefaultDraft !== kasDefault) n += 1;
+    for (const ent of entities) {
+      const v = entityDraft[ent.id];
+      if (v === undefined) continue;
+      const saved = entityKas.find((x) => x.entity_id === ent.id)?.account_id ?? "";
+      if (v !== saved) n += 1;
+    }
     return n;
-  }, [rows, draft, kasDefaultDraft, kasDefault]);
+  }, [rows, draft, kasDefaultDraft, kasDefault, entities, entityDraft, entityKas]);
 
   const accountDraft = (r: SumberRow) => {
     const v = draft[r.id];
@@ -222,6 +268,7 @@ export default function KasHarianMappingPage() {
   const batalPerubahan = () => {
     setDraft({});
     setKasDefaultDraft(null);
+    setEntityDraft({});
     setMsg(null);
   };
 
@@ -235,6 +282,14 @@ export default function KasHarianMappingPage() {
     }
     if (kasDefaultDraft !== null && kasDefaultDraft !== kasDefault) {
       changes.push(`Akun Kas default → ${coa.find((c) => c.id === kasDefaultDraft)?.code ?? ""} ${coa.find((c) => c.id === kasDefaultDraft)?.name ?? ""}`);
+    }
+    for (const ent of entities) {
+      const v = entityDraft[ent.id];
+      if (v === undefined) continue;
+      const saved = entityKas.find((x) => x.entity_id === ent.id)?.account_id ?? "";
+      if (v !== saved) {
+        changes.push(`Kas ${ent.kode} → ${v === "" ? "(kosong)" : `${coa.find((c) => c.id === v)?.code ?? ""} ${coa.find((c) => c.id === v)?.name ?? ""}`}`);
+      }
     }
 
     if (changes.length === 0) return;
@@ -266,6 +321,31 @@ export default function KasHarianMappingPage() {
       if (error) errs.push(`Akun Kas default: ${error.message}`);
     }
 
+    // update akun kas default PER ENTITY (petty cash outlet)
+    for (const ent of entities) {
+      const v = entityDraft[ent.id];
+      if (v === undefined) continue;
+      const saved = entityKas.find((x) => x.entity_id === ent.id)?.account_id ?? "";
+      if (v === saved) continue;
+
+      if (v === "") {
+        // dikosongkan -> hapus baris (jatuh ke default global)
+        const { error } = await supabase
+          .from("kas_default_akun_entity")
+          .delete()
+          .eq("entity_id", ent.id);
+        if (error) errs.push(`Kas ${ent.kode}: ${error.message}`);
+      } else {
+        const { error } = await supabase
+          .from("kas_default_akun_entity")
+          .upsert(
+            { entity_id: ent.id, account_id: v, updated_at: new Date().toISOString() },
+            { onConflict: "entity_id" }
+          );
+        if (error) errs.push(`Kas ${ent.kode}: ${error.message}`);
+      }
+    }
+
     setSaving(false);
 
     if (errs.length > 0) {
@@ -274,9 +354,10 @@ export default function KasHarianMappingPage() {
     }
 
     // refresh state agar sinkron dengan DB
-    await Promise.all([loadRows(), loadKasDefault()]);
+    await Promise.all([loadRows(), loadKasDefault(), loadEntities()]);
     setDraft({});
     setKasDefaultDraft(null);
+    setEntityDraft({});
     setMsg({ kind: "ok", text: `✅ ${changes.length} perubahan berhasil disimpan.` });
   };
 
@@ -398,6 +479,51 @@ export default function KasHarianMappingPage() {
           {kasDefaultDraft !== null && kasDefaultDraft !== kasDefault && (
             <span className="text-xs font-medium text-amber-700">● belum disimpan</span>
           )}
+        </div>
+      </div>
+
+      {/* Akun Kas per Entity (petty cash tiap cabang/outlet) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="font-semibold text-slate-800 mb-1">🏬 Akun Kas per Cabang / Outlet</div>
+        <p className="text-xs text-slate-500 mb-4">
+          Setiap cabang punya kas sendiri. Transaksi kas dari outlet akan masuk ke akun di bawah ini,
+          bukan lagi menumpuk ke <b>111001 Kas Shuttle</b>. Kolom kosong = pakai Akun Kas Default.
+        </p>
+        <div className="flex flex-col gap-3">
+          {entities.length === 0 && (
+            <div className="text-sm text-slate-400">Belum ada data cabang.</div>
+          )}
+          {entities.map((ent) => {
+            const dirty = isEntityDirty(ent.id);
+            return (
+              <div
+                key={ent.id}
+                className={`flex flex-col sm:flex-row gap-3 items-start sm:items-center rounded-xl border px-4 py-3 ${
+                  dirty ? "border-amber-300 bg-amber-50/60" : "border-slate-200"
+                }`}
+              >
+                <div className="w-full sm:w-56 shrink-0">
+                  <div className="text-sm font-semibold text-slate-800">
+                    {ent.kode}
+                    <span className="ml-2 font-normal text-slate-500">{ent.nama}</span>
+                  </div>
+                  {dirty && (
+                    <div className="text-xs text-amber-700 mt-0.5">● belum disimpan</div>
+                  )}
+                </div>
+                <div className="w-full sm:w-96">
+                  <SearchableSelect
+                    value={entityAccount(ent.id)}
+                    options={coaOptions}
+                    clearLabel="— Pakai Akun Kas Default —"
+                    onChange={(v) =>
+                      setEntityDraft((prev) => ({ ...prev, [ent.id]: v }))
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
