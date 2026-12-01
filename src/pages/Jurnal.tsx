@@ -47,6 +47,8 @@ type Journal = {
 export default function Jurnal() {
   const [data, setData] = useState<Journal[]>([]);
   const [filtered, setFiltered] = useState<Journal[]>([]);
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 20;
   const [loading, setLoading] = useState(false);
 
   const [q, setQ] = useState("");
@@ -257,6 +259,15 @@ export default function Jurnal() {
 
     setFiltered(result);
   }, [data, q, filterBy, range]);
+
+  // ================= PAGINATION =================
+  useEffect(() => {
+    setPage(1);
+  }, [q, filterBy, selectedEntity, range]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   // ================= DATE PICKER =================
   useEffect(() => {
@@ -824,7 +835,7 @@ export default function Jurnal() {
                 </td>
               </tr>
             ) : (
-              filtered.map((row) => {
+              pageRows.map((row) => {
                 const detailRows =
                   row.journal_details?.map((d) => (
                     <tr
@@ -909,6 +920,31 @@ export default function Jurnal() {
             )}
           </tbody>
         </table>
+
+        {/* PAGINATION */}
+        {filtered.length > PAGE_SIZE && (
+          <div className="flex items-center justify-center gap-3 pt-3">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="border px-3 py-1 rounded bg-gray-100 disabled:opacity-40"
+            >
+              ‹ Sebelumnya
+            </button>
+            <span className="text-sm">
+              Halaman {safePage} dari {pageCount} ({(filtered.length).toLocaleString("id-ID")} baris)
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= pageCount}
+              onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+              className="border px-3 py-1 rounded bg-gray-100 disabled:opacity-40"
+            >
+              Berikutnya ›
+            </button>
+          </div>
+        )}
       </div>
 
       {showForm && (
