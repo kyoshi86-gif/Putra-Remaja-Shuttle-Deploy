@@ -981,7 +981,7 @@ useEffect(() => {
       // → total diambil dari BARIS AKUN LAWAN, bukan dari field Nominal
       // (field Nominal sengaja tidak dirender di mode ini).
       // Karena itu hitung total manual DULU, baru validasi tanggal & nominal.
-      const isManual = !formData.kategori && formMode !== "edit";
+      const isManual = !formData.kategori;
       let nominal = Number(formData.nominal) || 0;
 
       if (isManual) {
@@ -1173,6 +1173,55 @@ useEffect(() => {
             .eq("entity_id", targetEntity); // ✅ filter entity juga
 
           if (error) throw error;
+
+          // Untuk transaksi tanpa kategori (manual): perbarui baris akun
+          // lawan & jurnal agar mengikuti perubahan terbaru.
+          if (isManual) {
+            await supabase
+              .from("kas_harian_detail")
+              .delete()
+              .eq("kas_harian_id", formData.id);
+
+            const { data: oldJ } = await supabase
+              .from("journals")
+              .select("id")
+              .eq("source_id", String(formData.id));
+            const oldIds = oldJ?.map((j) => j.id) ?? [];
+            if (oldIds.length) {
+              await supabase
+                .from("journal_details")
+                .delete()
+                .in("journal_id", oldIds);
+              await supabase
+                .from("journals")
+                .delete()
+                .in("id", oldIds);
+            }
+
+            const rows = manualLines
+              .filter((l) => Number(l.nominal) > 0 && l.account_id)
+              .map((l) => ({
+                kas_harian_id: formData.id,
+                keterangan: l.keterangan || null,
+                nominal: Number(l.nominal),
+                account_id: l.account_id,
+                entity_id: targetEntity ?? null,
+              }));
+
+            if (rows.length) {
+              const { error: detErr } = await supabase
+                .from("kas_harian_detail")
+                .insert(rows);
+              if (detErr) throw detErr;
+
+              const { error: rpcErr } = await supabase.rpc(
+                "post_kas_harian_manual_journal",
+                { p_kas_id: formData.id }
+              );
+              if (rpcErr) throw new Error("Gagal posting jurnal: " + rpcErr.message);
+            }
+          }
+
           alert("✅ Transaksi berhasil diupdate.");
         }
       }
@@ -1234,6 +1283,24 @@ useEffect(() => {
     }
 
     // ✅ Edit transaksi kas_harian biasa
+    if (!kasRow.kategori) {
+      const { data: dets } = await supabase
+        .from("kas_harian_detail")
+        .select("*")
+        .eq("kas_harian_id", kasRow.id);
+      if (dets?.length) {
+        setManualLines(
+          dets.map((d) => ({
+            key: String(d.id),
+            keterangan: d.keterangan ?? "",
+            nominal: Number(d.nominal) || 0,
+            account_id: d.account_id,
+          }))
+        );
+      } else {
+        resetManualLines();
+      }
+    }
     setFormData({ ...kasRow });
     setFormMode("edit");
     setFormSource("kas_harian");
@@ -1929,7 +1996,7 @@ useEffect(() => {
                     </div>
                   )}
 
-                  {!formData.kategori && formMode !== "edit" && (
+                  {!formData.kategori && (
                     <div className="col-span-2">
                       <label className="block mb-1 font-semibold">
                         Akun Lawan (transaksi tanpa sumber)
@@ -2013,7 +2080,7 @@ useEffect(() => {
                     </div>
                   )}
 
-                  {formData.kategori || formMode === "edit" ? (
+                  {formData.kategori ? (
                     <div>
                       <label className="block mb-1 font-semibold">Nominal</label>
                       <MoneyInput

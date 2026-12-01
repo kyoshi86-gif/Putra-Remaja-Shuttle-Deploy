@@ -727,6 +727,7 @@ export default function Jurnal() {
                 onChange={(e) => setSelectedEntity(e.target.value)}
                 className="border px-2 py-1"
               >
+                <option value="">Semua Cabang</option>
                 {entities.map((e) => (
                   <option key={e.id} value={e.id}>
                     {e.kode} - {e.nama}
@@ -876,7 +877,7 @@ export default function Jurnal() {
                       </div>
                     </td>
 
-                    <td className="tengah p-2 border">
+                    <td className="tengah p-2 border whitespace-nowrap">
                       {row.tanggal
                         ? toWIBDateString(new Date(row.tanggal), "display")
                         : ""}
@@ -895,7 +896,7 @@ export default function Jurnal() {
                       {row.user_id || row.posted_by}
                     </td>
 
-                    <td className="tengah p-2 border">
+                    <td className="tengah p-2 border whitespace-nowrap">
                       {row.updated_at
                         ? getWIBTimestampFromUTC(row.updated_at)
                         : ""}
