@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { getCustomUserId } from "../lib/authUser";
+import { fetchUserNameMap, getCustomUserId, resolveUserName } from "../lib/authUser";
 import Pagination from "@/components/common/Pagination";
 import { FiEdit, FiTrash2, FiPlus } from "react-icons/fi";
 import { DateRangePicker } from "react-date-range";
@@ -51,6 +51,7 @@ type Journal = {
 // ================= PAGE =================
 export default function Jurnal() {
   const [data, setData] = useState<Journal[]>([]);
+  const [userMap, setUserMap] = useState<Record<string, string>>({});
   const [filtered, setFiltered] = useState<Journal[]>([]);
   const [page, setPage] = useState(1);
   const [PAGE_SIZE, setPageSize] = useState(25);
@@ -152,6 +153,10 @@ export default function Jurnal() {
 
   useEffect(() => {
     loadAccounts();
+  }, []);
+
+  useEffect(() => {
+    fetchUserNameMap().then(setUserMap);
   }, []);
 
   // ================= LOAD DATA =================
@@ -259,7 +264,9 @@ export default function Jurnal() {
           return r.description?.toLowerCase().includes(keyword);
         }
         if (filterBy === "user_id") {
-          return r.user_id?.toLowerCase().includes(keyword);
+          return resolveUserName(r.posted_by || r.user_id, userMap)
+            .toLowerCase()
+            .includes(keyword);
         }
         return true;
       });
@@ -605,7 +612,7 @@ export default function Jurnal() {
         keterangan: "",
         debit: "",
         kredit: "",
-        user: j.user_id,
+        user: resolveUserName(j.posted_by || j.user_id, userMap),
         updated: getWIBTimestampFromUTC(j.updated_at),
       });
 
@@ -984,7 +991,7 @@ export default function Jurnal() {
                     <td className="border p-2"></td>
 
                     <td className="border p-2 align-top">
-                      {row.user_id || row.posted_by}
+                      {resolveUserName(row.posted_by || row.user_id, userMap)}
                     </td>
 
                     <td className="tengah p-2 border whitespace-nowrap">

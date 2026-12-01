@@ -9,7 +9,11 @@ import {
 } from "@/utils/exportReport";
 import { printReport } from "@/utils/printReport";
 import { getWIBTimestampFromUTC } from "@/utils/time";
-import { getCustomUser } from "@/lib/authUser";
+import {
+  fetchUserNameMap,
+  getCustomUser,
+  resolveUserName,
+} from "@/lib/authUser";
 
 type Account = {
   id: string;
@@ -126,7 +130,7 @@ export default function GeneralLedgerPage() {
 
   const [openingBalance, setOpeningBalance] = useState(0);
   const [selectedJournal, setSelectedJournal] = useState<JournalFull | null>(null);
-  const [userCodes, setUserCodes] = useState<Record<string, string>>({});
+  const [userMap, setUserMap] = useState<Record<string, string>>({});
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -177,18 +181,10 @@ export default function GeneralLedgerPage() {
     let cancelled = false;
 
     (async () => {
-      const { data } = await supabase.from("custom_users").select("id, name");
+      const map = await fetchUserNameMap();
 
-      if (!cancelled && data) {
-        const map: Record<string, string> = {};
-
-        for (const u of data as Array<{ id: string; name: string | null }>) {
-          if (u.name) {
-            map[u.name] = String(u.id);
-          }
-        }
-
-        setUserCodes(map);
+      if (!cancelled) {
+        setUserMap(map);
       }
     })();
 
@@ -1163,7 +1159,7 @@ export default function GeneralLedgerPage() {
               <div>
                 <p className="text-xs text-slate-400">Input Oleh</p>
                 <p className="mt-0.5 text-sm font-bold text-slate-800">
-                  {userCodes[selectedJournal.posted_by ?? ""] ?? selectedJournal.posted_by ?? "-"}
+                  {resolveUserName(selectedJournal.posted_by, userMap)}
                 </p>
               </div>
             </div>
