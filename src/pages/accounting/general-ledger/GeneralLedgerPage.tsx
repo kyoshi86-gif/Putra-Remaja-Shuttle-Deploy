@@ -487,7 +487,7 @@ export default function GeneralLedgerPage() {
     return normalBalance === "D" ? debit - credit : credit - debit;
   };
 
-  const ledger = useMemo(() => {
+  const pageData = useMemo(() => {
     if (!selectedAccountId || startDate > endDate) {
       return {
         openingBalance: 0,
@@ -1011,7 +1011,7 @@ export default function GeneralLedgerPage() {
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {formatBalance(ledger.openingBalance)}
+                  {formatBalance(pageData.openingBalance)}
                 </td>
               </tr>
             )}
@@ -1024,7 +1024,7 @@ export default function GeneralLedgerPage() {
               </tr>
             )}
 
-            {!loading && ledger.entries.length === 0 && (
+            {!loading && pageData.entries.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-gray-500">
                   Tidak ada mutasi pada periode ini.
@@ -1033,7 +1033,7 @@ export default function GeneralLedgerPage() {
             )}
 
             {!loading &&
-              ledger.entries.map((entry) => (
+              pageData.entries.map((entry) => (
                 <tr key={entry.id} className="border-t">
                   <td className="px-4 py-3 whitespace-nowrap text-left">
                     {formatDateId(entry.tanggal)}
@@ -1076,15 +1076,18 @@ export default function GeneralLedgerPage() {
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {overallDebit ? formatCurrency(overallDebit) : ""}
+                  {pageData.totalDebit ? formatCurrency(pageData.totalDebit) : ""}
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {overallCredit ? formatCurrency(overallCredit) : ""}
+                  {pageData.totalCredit ? formatCurrency(pageData.totalCredit) : ""}
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {formatBalance(endingBalance)}
+                  {formatBalance(
+                    pageData.entries[pageData.entries.length - 1]?.balance ??
+                      pageData.openingBalance,
+                  )}
                 </td>
               </tr>
             )}
