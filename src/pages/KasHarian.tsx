@@ -74,6 +74,7 @@ export default function KasHarian() {
   const [dataWithSaldo, setDataWithSaldo] = useState<KasRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [saldoAwalHistori, setSaldoAwalHistori] = useState(0);
+  const editOriginalTanggalRef = useRef<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   // Untuk Pop Up UangSakuDriver
   const [formSource, setFormSource] = useState<"kas_harian" | "uang_saku_driver">("kas_harian"); //edit tr uangsakudriver
@@ -1010,7 +1011,7 @@ useEffect(() => {
           ? selectedEntity
           : entityCtx?.entity_id;
 
-      // 2️⃣ Ambil saldo awal
+      // 2️⃣ Ambil saldo awal (termasuk transaksi pada tanggal tsb)
       const { data: saldoRows, error: saldoError } = await supabase
         .from("v_kas_saldo_fisik_harian")
         .select("tanggal, saldo_akhir, entity_id")
@@ -1020,7 +1021,21 @@ useEffect(() => {
         .limit(1);
 
       if (saldoError) throw saldoError;
-      const saldoAwal = saldoRows?.[0]?.saldo_akhir ?? 0;
+      let saldoAwal = saldoRows?.[0]?.saldo_akhir ?? 0;
+
+      // Saat EDIT, kembalikan pengaruh transaksi lama yang masih ikut
+      // terhitung dalam saldo di atas, agar nominal TIDAK dihitung ganda
+      // (mis. kas keluar yang hanya diedit keterangannya tidak jadi minus).
+      if (formMode === "edit" && formData.id) {
+        const orig = editOriginalTanggalRef.current;
+        const inWindow =
+          !orig || String(orig).slice(0, 10) <= String(formData.tanggal).slice(0, 10);
+        if (inWindow) {
+          const oldNom = Number(formData.nominal) || 0;
+          const oldIsDebet = formData.jenis_transaksi === "debet";
+          saldoAwal = oldIsDebet ? saldoAwal - oldNom : saldoAwal + oldNom;
+        }
+      }
 
       // 3️⃣ Hitung saldo akhir
       const isDebet =
@@ -1283,6 +1298,7 @@ useEffect(() => {
     }
 
     // ✅ Edit transaksi kas_harian biasa
+    editOriginalTanggalRef.current = kasRow.tanggal?.slice(0, 10) ?? null;
     if (!kasRow.kategori) {
       const { data: dets } = await supabase
         .from("kas_harian_detail")
@@ -1980,10 +1996,11 @@ useEffect(() => {
                     />
                   </div>
 
-                  {/* Keterangan header hanya dipakai bila memilih "Khusus Jaminan &
-                      Piutang Driver" atau saat edit. Untuk transaksi tanpa sumber,
-                      keterangan sudah ada per baris di bagian "Akun Lawan". */}
-                  {(formData.kategori || formMode === "edit") && (
+                  {/* Keterangan header hanya dipakai bila transaksi memiliki kategori
+                      (bukan manual). Untuk transaksi tanpa sumber/kategori, keterangan
+                      sudah ada per baris di bagian "Akun Lawan" — tidak perlu header
+                      ganda, termasuk saat edit. */}
+                  {formData.kategori && (
                     <div className="col-span-2">
                       <label className="block mb-1 font-semibold">Keterangan</label>
                       <input

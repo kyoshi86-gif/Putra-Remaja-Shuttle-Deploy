@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
+import Pagination from "@/components/common/Pagination";
 import { FiEdit, FiTrash2, FiPlus } from "react-icons/fi";
 import { DateRangePicker } from "react-date-range";
 import { format } from "date-fns";
@@ -48,7 +49,7 @@ export default function Jurnal() {
   const [data, setData] = useState<Journal[]>([]);
   const [filtered, setFiltered] = useState<Journal[]>([]);
   const [page, setPage] = useState(1);
-  const PAGE_SIZE = 20;
+  const [PAGE_SIZE, setPageSize] = useState(25);
   const [loading, setLoading] = useState(false);
 
   const [q, setQ] = useState("");
@@ -218,8 +219,7 @@ export default function Jurnal() {
   }, []);
 
   useEffect(() => {
-    if (selectedEntity) loadData();
-     
+    loadData();
   }, [selectedEntity, range]);
 
   // ================= FILTER =================
@@ -921,31 +921,26 @@ export default function Jurnal() {
           </tbody>
         </table>
 
-        {/* PAGINATION */}
-        {filtered.length > PAGE_SIZE && (
-          <div className="flex items-center justify-center gap-3 pt-3">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="border px-3 py-1 rounded bg-gray-100 disabled:opacity-40"
-            >
-              ‹ Sebelumnya
-            </button>
-            <span className="text-sm">
-              Halaman {safePage} dari {pageCount} ({(filtered.length).toLocaleString("id-ID")} baris)
-            </span>
-            <button
-              type="button"
-              disabled={safePage >= pageCount}
-              onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
-              className="border px-3 py-1 rounded bg-gray-100 disabled:opacity-40"
-            >
-              Berikutnya ›
-            </button>
-          </div>
-        )}
       </div>
+
+      {/* PAGINATION (komponen bersama, tampil selalu seperti Buku Besar) */}
+      <Pagination
+        meta={{
+          page,
+          pageSize: PAGE_SIZE,
+          total: filtered.length,
+          totalPages: pageCount,
+          from: filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE,
+          to: filtered.length === 0 ? 0 : Math.min(safePage * PAGE_SIZE - 1, filtered.length - 1),
+          hasPreviousPage: safePage > 1,
+          hasNextPage: safePage < pageCount,
+        }}
+        onPageChange={setPage}
+        onPageSizeChange={(s) => {
+          setPageSize(s);
+          setPage(1);
+        }}
+      />
 
       {showForm && (
       <div className="fixed inset-0 bg-black/40 flex justify-center items-start pt-20 z-50 overflow-y-auto">
