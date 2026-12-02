@@ -167,29 +167,39 @@ export default function LaporanDriver() {
 
   // Daftar driver yang pernah tercatat utk jenis terpilih (tetap muncul
   // meski sudah lunas/nol, supaya history tidak hilang & mudah tracking).
+  // Sumber ada DUA: potongan dari premi DAN transaksi kas harian
+  // (mis. ambil/bayar Jaminan Driver lewat Kas Keluar tidak punya baris premi).
   async function loadDrivers() {
     if (!entityId || !selectedJenisId) return;
 
-    const { data, error } = await supabase
-      .from("premi_driver_potongan")
-      .select("premi_driver:premi_driver_id!inner(driver, entity_id)")
-      .eq("premi_driver.entity_id", entityId)
-      .eq("jenis_potongan_id", selectedJenisId);
+    const nama = jenisList.find((j) => j.id === selectedJenisId)?.nama;
+    if (!nama) return;
 
-    if (error) {
-      console.error(error);
-      return;
-    }
+    const [potongan, kas] = await Promise.all([
+      supabase
+        .from("premi_driver_potongan")
+        .select("premi_driver:premi_driver_id!inner(driver, entity_id)")
+        .eq("premi_driver.entity_id", entityId)
+        .eq("jenis_potongan_id", selectedJenisId),
+      supabase
+        .from("kas_harian")
+        .select("driver")
+        .eq("entity_id", entityId)
+        .eq("kategori", nama),
+    ]);
+
+    if (potongan.error) console.error(potongan.error);
+    if (kas.error) console.error(kas.error);
 
     const uniqueDrivers = Array.from(
-      new Set(
-        ((data || []) as DriverRow[])
-          .map(
-            (r: DriverRow) =>
-              ((r.premi_driver.driver as string) || "").trim()
-          )
-          .filter(Boolean)
-      )
+      new Set([
+        ...((potongan.data || []) as DriverRow[]).map((r) =>
+          ((r.premi_driver.driver as string) || "").trim()
+        ),
+        ...((kas.data || []) as { driver: string | null }[]).map(
+          (r) => (r.driver || "").trim()
+        ),
+      ].filter(Boolean))
     ).sort();
 
     setDrivers(uniqueDrivers);
