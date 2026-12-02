@@ -266,7 +266,8 @@ BEGIN
         SELECT a.account_id,
                GREATEST(a.dr - a.cr, 0) AS dr,
                GREATEST(a.cr - a.dr, 0) AS cr,
-               'Kas neto ' || COALESCE(p_bukti, '') AS ket
+               LEFT(COALESCE(NULLIF(a.ket, ''),
+                             'Kas neto ' || COALESCE(p_bukti, '')), 500) AS ket
           FROM agg a
          WHERE a.account_id IN (SELECT kas_acc FROM kas_set)
         UNION ALL
@@ -518,7 +519,8 @@ BEGIN
         SELECT a.account_id,
                GREATEST(a.dr - a.cr, 0) AS dr,
                GREATEST(a.cr - a.dr, 0) AS cr,
-               'Kas neto ' || COALESCE(p_bukti, '') AS ket
+               LEFT(COALESCE(NULLIF(a.ket, ''),
+                             'Kas neto ' || COALESCE(p_bukti, '')), 500) AS ket
           FROM agg a
          WHERE a.account_id IN (SELECT kas_acc FROM kas_set)
         UNION ALL
@@ -666,7 +668,8 @@ BEGIN
            l.acc,
            GREATEST(COALESCE(l.dr,0) - COALESCE(l.cr,0), 0),
            GREATEST(COALESCE(l.cr,0) - COALESCE(l.dr,0), 0),
-           LEFT('Kas neto ' || COALESCE(p_bukti, ''), 500)
+           LEFT(COALESCE(NULLIF(l.ket, ''),
+                          'Kas neto ' || COALESCE(p_bukti, '')), 500)
       FROM jsonb_to_recordset(v_lines)
            AS l(acc uuid, dr numeric, cr numeric, ket text)
      WHERE l.acc = ANY (v_kas)
