@@ -7,6 +7,7 @@ import { insertWithAutoNomor } from "../lib/dbUtils";
 import { getCustomUserId } from "../lib/authUser";
 import { toDate } from "./SuratJalan";
 import { getEntityContext, type EntityContext } from "../lib/entityContext";
+import SearchableSelect from "../components/common/SearchableSelect";
 
 
 interface KasbonRow {
@@ -115,8 +116,9 @@ useEffect(() => {
   const [selectedKasbonForRealisasi, setSelectedKasbonForRealisasi] = useState<Partial<KasbonRow> | null>(null);
   // rows of realisasi to add (temporary before saving)
   const [realisasiRows, setRealisasiRows] = useState<
-    { id?: number; keterangan: string; nominal: number }[]
+    { id?: number; keterangan: string; nominal: number; account_id?: string }[]
   >([]);
+  const [coaList, setCoaList] = useState<{ id: string; code: string; name: string }[]>([]);
 
   // derived / pagination
   useEffect(() => {
@@ -525,16 +527,50 @@ useEffect(() => {
       return;
     }
 
+    // akun lawan tersimpan di kas_harian_detail (baris kas_harian realisasi item)
+    const { data: khRows } = await supabase
+      .from("kas_harian")
+      .select("sumber_id, kas_harian_detail(account_id)")
+      .eq("sumber_tabel", "kasbon_realisasi_item")
+      .in("sumber_id", (rows || []).map((r) => r.id));
+
+    const accBySumber = new Map<number, string>();
+    for (const kh of (khRows || []) as {
+      sumber_id: number;
+      kas_harian_detail?: { account_id: string }[];
+    }[]) {
+      const acc = kh.kas_harian_detail?.[0]?.account_id;
+      if (acc) accBySumber.set(kh.sumber_id, acc);
+    }
+
     setRealisasiRows(
       (rows || []).map((r) => ({
         id: r.id,
         keterangan: r.keterangan || "",
         nominal: r.nominal,
+        account_id: accBySumber.get(r.id),
       }))
     );
   };
 
   // ---------- REAlISASI ----------
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase
+        .from("accounts")
+        .select("id, code, name")
+        .eq("is_active", true)
+        .order("code");
+      setCoaList((data || []) as { id: string; code: string; name: string }[]);
+    })();
+  }, []);
+
+  const coaOptions = coaList.map((c) => ({
+    value: c.id,
+    label: `${c.code} ${c.name}`,
+    searchText: `${c.code} ${c.name}`,
+  }));
+
   const openRealisasiForm = async () => {
     // load kasbon yang belum selesai
     try {
@@ -626,7 +662,8 @@ useEffect(() => {
       await supabase.from("kas_harian").delete().eq("sumber_tabel", "kasbon_realisasi_sisa").eq("sumber_id", kasbonId).eq("entity_id", targetEntity);
 
       // hitung kasbon - realisasi
-      const debetKasbon = Math.min(jumlahKasbon, totalRealisasi);
+      // header = pokok kasbon penuh; sisa = selisih realisasi
+      const debetKasbon = jumlahKasbon;
       const sisaKasbon = Math.max(jumlahKasbon - totalRealisasi, 0);
 
       // 1️⃣ INSERT KASBON (DEBET)
@@ -634,7 +671,7 @@ useEffect(() => {
         tanggal: tanggalHeader,
         waktu: waktuNow,
         bukti_transaksi: kasbonNo,
-        keterangan: `Kasbon ${kasbonNo}`,
+        keterangan: `Realisasi Kasbon ${kasbonNo}`,
         jenis_transaksi: "debet",
         nominal: debetKasbon,
         user_id: String(userId),
@@ -680,20 +717,36 @@ useEffect(() => {
           .select("*")
           .single();
 
-        await supabase.from("kas_harian").insert({
-          tanggal: tanggalHeader,
-          waktu: waktuNow,
-          bukti_transaksi: kasbonNo,
-          keterangan: r.keterangan,
-          jenis_transaksi: "kredit",
-          nominal: r.nominal,
-          user_id: String(userId),
-          sumber_tabel: "kasbon_realisasi_item",
-          sumber_id: inserted.id,
-          entity_id: targetEntity,
-          created_at: now.toISOString(),
-          updated_at: now.toISOString(),
-        });
+        const { data: khItem } = await supabase
+          .from("kas_harian")
+          .insert({
+            tanggal: tanggalHeader,
+            waktu: waktuNow,
+            bukti_transaksi: kasbonNo,
+            keterangan: r.keterangan,
+            jenis_transaksi: "kredit",
+            nominal: r.nominal,
+            user_id: String(userId),
+            sumber_tabel: "kasbon_realisasi_item",
+            sumber_id: inserted.id,
+            entity_id: targetEntity,
+            created_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          })
+          .select("id")
+          .single();
+
+        // akun lawan per baris realisasi (pilihan user)
+        if (khItem && r.account_id) {
+          await supabase.from("kas_harian_detail").insert({
+            kas_harian_id: khItem.id,
+            keterangan: r.keterangan,
+            nominal: r.nominal,
+            account_id: r.account_id,
+            entity_id: targetEntity,
+            created_at: now.toISOString(),
+          });
+        }
       }
 
       // update header kasbon
@@ -1018,24 +1071,20 @@ useEffect(() => {
             </div>
 
             <div className="mb-2">
-              <div className="flex justify-between items-center mb-2">
-                <div className="font-semibold">Daftar Realisasi</div>
-                <div>
-                  <button
-                    onClick={addRealisasiRow}
-                    className="text-white bg-green-600 px-3 py-1 rounded text-sm"
-                  >
-                    Tambah Baris
-                  </button>
-                </div>
-              </div>
+              <div className="font-semibold mb-2">Daftar Realisasi</div>
 
+              <div className="grid grid-cols-[3fr_2fr_2.5fr_40px] gap-2 mb-1 text-xs font-semibold text-gray-600">
+                <div>Keterangan</div>
+                <div>Nominal</div>
+                <div>Akun Lawan</div>
+                <div />
+              </div>
               <div className="space-y-2 max-h-60 overflow-auto">
                 {realisasiRows.length === 0 && <div className="text-gray-500">Belum ada baris realisasi.</div>}
                 {realisasiRows.map((r, idx) => (
                   <div
                     key={r.id ?? idx} // ✅ tambahkan key unik
-                    className="grid grid-cols-[3fr_2fr_40px] gap-2"
+                    className="grid grid-cols-[3fr_2fr_2.5fr_40px] gap-2"
                   >
                     <input
                       type="text"
@@ -1049,11 +1098,26 @@ useEffect(() => {
                       onChange={(e) => updateRealisasiRow(idx, { nominal: extractNumber(e.target.value) })}
                       className="border rounded px-2 py-1 text-right"
                     />
+                    <SearchableSelect
+                      options={coaOptions}
+                      value={r.account_id ?? ""}
+                      onChange={(v: string) => updateRealisasiRow(idx, { account_id: v })}
+                      placeholder="Akun lawan..."
+                      className="text-sm"
+                    />
                     <button onClick={() => removeRealisasiRow(idx)} className="text-red-600">
                       <FiTrash2 />
                     </button>
                   </div>
                 ))}
+              </div>
+              <div className="mt-2">
+                <button
+                  onClick={addRealisasiRow}
+                  className="text-white bg-green-600 px-3 py-1 rounded text-sm"
+                >
+                  + Tambah Baris
+                </button>
               </div>
             </div>
 
