@@ -355,3 +355,6 @@ BEGIN
     RETURN v_n;
 END
 $function$;
+
+
+GRANT EXECUTE ON FUNCTION public._rebuild_kas_doc_journal(text, date, uuid) TO anon, authenticated, service_role;

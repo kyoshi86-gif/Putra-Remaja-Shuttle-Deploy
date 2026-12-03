@@ -1,7 +1,7 @@
 // src/pages/Kasbon.tsx
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { FiEdit, FiTrash2, FiPlus, FiX, FiDownload, FiPrinter } from "react-icons/fi";
+import { FiEdit, FiTrash2, FiPlus, FiRotateCcw, FiDownload, FiPrinter } from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
 import { insertWithAutoNomor } from "../lib/dbUtils";
 import { getCustomUserId } from "../lib/authUser";
@@ -751,6 +751,20 @@ useEffect(() => {
         }
       }
 
+      // Rebuild jurnal SETELAH semua akun lawan tersimpan.
+      // Trigger rebuild saat insert berjalan SEBELUM detail baris itu
+      // dimasukkan, sehingga baris terakhir jatuh ke fallback (610099).
+      // Paksa rebuild akhir agar semua baris memakai akun pilihan user.
+      try {
+        await supabase.rpc("_rebuild_kas_doc_journal", {
+          p_bukti: kasbonNo,
+          p_tanggal: tanggalHeader,
+          p_entity: targetEntity,
+        });
+      } catch (e) {
+        console.warn("Rebuild ulang jurnal kasbon gagal:", e);
+      }
+
       // update header kasbon
       await supabase
         .from("kasbon")
@@ -1009,7 +1023,7 @@ useEffect(() => {
                             <FiEdit />
                           </button>
                           <button title="Batal Kasbon (hapus realisasi)" onClick={() => handleCancelRealisasi(row)} className="text-red-600">
-                            <FiX />
+                            <FiRotateCcw />
                           </button>
                         </>
                       ) : (
@@ -1062,7 +1076,7 @@ useEffect(() => {
         <div className="fixed inset-0 z-50 bg-black bg-opacity-50 flex items-start justify-center pt-20 overflow-auto">
           <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-2xl relative">
             <button className="absolute top-3 right-3 text-gray-600" onClick={() => { setShowForm(false); setFormData(defaultForm); }}>
-              <FiX />
+              <FiRotateCcw />
             </button>
             <h3 className="text-xl font-semibold mb-4">{isEdit ? "Edit Kasbon" : "Tambah Kasbon"}</h3>
             <div className="grid grid-cols-2 gap-4">
@@ -1113,7 +1127,7 @@ useEffect(() => {
         <div className="fixed inset-0 z-50 bg-black bg-opacity-50 flex items-start justify-center pt-12 overflow-auto">
           <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-3xl relative">
             <button className="absolute top-3 right-3 text-gray-600" onClick={() => { setShowRealisasi(false); setRealisasiRows([]); setSelectedKasbonForRealisasi(null); }}>
-              <FiX />
+              <FiRotateCcw />
             </button>
             <h3 className="text-xl font-semibold mb-3">Realisasi Kasbon</h3>
 
