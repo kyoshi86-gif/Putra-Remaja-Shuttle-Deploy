@@ -2269,25 +2269,9 @@ export default function PremiDriver() {
                             if (ket.startsWith("Biaya Makan")) makan = nominal;
                             if (ket.startsWith("Biaya Parkir")) parkir = nominal;
 
-                            if (ket.startsWith("Potongan ")) {
-                              const raw = ket.replace("Potongan ", "").trim();
-                              const potonganOnly =
-                                raw.split(row.driver)[0]?.trim() ||
-                                raw.split(row.no_polisi)[0]?.trim() ||
-                                raw.split(row.no_surat_jalan)[0]?.trim() ||
-                                raw;
-
-                              const jenis = jenisPotonganList.find(j =>
-                                potonganOnly.toLowerCase().includes(j.nama.toLowerCase())
-                              );
-
-                              potonganList.push({
-                                jenis_id: jenis?.id || "",
-                                nama: jenis?.nama || potonganOnly,
-                                kategori: jenis?.kategori || "lain",
-                                nominal,
-                              });
-                            }
+                            // ⛔ JANGAN parse potongan dari teks kas_harian di sini.
+                            // Sumber kebenaran potongan = tabel premi_driver_potongan
+                            // (dimuat setelah loop, tepat di bawah).
                           }
 
                           const jumlah = bbm + makan + parkir;
@@ -2302,6 +2286,31 @@ export default function PremiDriver() {
                           });
 
                           setPotonganList(potonganList);
+
+                          // ✅ Muat potongan dari SUMBER KEBENARAN (tabel detail).
+                          // Sebelumnya di-parse dari teks kas_harian; jika baris kas
+                          // tidak ada, daftar jadi kosong dan simpan menghapus total
+                          // potongan (header jadi 0). Itu penyebab PD-037-1126.
+                          const { data: potRows, error: potErr } = await supabase
+                            .from("premi_driver_potongan")
+                            .select("jenis_potongan_id, nama, kategori, nominal")
+                            .eq("premi_driver_id", row.id);
+
+                          if (!potErr && potRows) {
+                            setPotonganList(
+                              potRows.map((d) => {
+                                const jenis = jenisPotonganList.find(
+                                  (j) => j.id === d.jenis_potongan_id
+                                );
+                                return {
+                                  jenis_id: d.jenis_potongan_id || "",
+                                  nama: d.nama || jenis?.nama || "",
+                                  kategori: d.kategori || jenis?.kategori || "lain",
+                                  nominal: Number(d.nominal || 0),
+                                };
+                              })
+                            );
+                          }
                         }}
                         className="text-blue-600 hover:text-blue-800 px-[5px]"
                         title="Edit"
