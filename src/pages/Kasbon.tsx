@@ -595,7 +595,7 @@ useEffect(() => {
     setRealisasiRows((prev) => [...prev, { keterangan: "", nominal: 0 }]);
   };
 
-  const updateRealisasiRow = (idx: number, data: Partial<{ keterangan: string; nominal: number; tanggal: string }>) => {
+  const updateRealisasiRow = (idx: number, data: Partial<{ keterangan: string; nominal: number; tanggal: string; account_id: string }>) => {
     setRealisasiRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...data } : r)));
   };
 
@@ -612,6 +612,8 @@ useEffect(() => {
     if (isSaving) return;
     if (!selectedKasbonForRealisasi?.id) return alert("Pilih kasbon dulu.");
     if (realisasiRows.length === 0) return alert("Tambahkan baris realisasi.");
+    const missingAcc = realisasiRows.filter((r) => !r.account_id);
+    if (missingAcc.length) return alert("Lengkapi akun lawan untuk semua baris realisasi.");
 
     setIsSaving(true);
 
@@ -779,6 +781,73 @@ useEffect(() => {
     openAddForm(row);
   };
 
+  // ---------- EDIT REALISASI: buka modal realisasi terisi kasbon tsb ----------
+  const openEditRealisasi = async (row: KasbonRow) => {
+    try {
+      // pastikan row muncul di dropdown pemilih kasbon
+      setRealisasiKasbonList((prev) =>
+        prev.some((r) => r.id === row.id) ? prev : [row, ...prev]
+      );
+      setSelectedKasbonForRealisasi({ ...row });
+      await fetchRealisasi(row.id);
+      setShowRealisasi(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert("Gagal buka realisasi: " + msg);
+    }
+  };
+
+  // ---------- BATAL KASBON: hapus realisasi & kembalikan ke BELUM REALISASI ----------
+  const handleCancelRealisasi = async (row: KasbonRow) => {
+    if (!confirm("Yakin batal realisasi kasbon " + row.no_kasbon + "? Seluruh catatan realisasi & jurnalnya dihapus, kasbon kembali ke status BELUM REALISASI.")) return;
+
+    try {
+      const { data: realisasiRows } = await supabase
+        .from("kasbon_realisasi")
+        .select("id")
+        .eq("kasbon_id", row.id);
+      const realIds = (realisasiRows || []).map((r) => r.id);
+
+      await supabase.from("kasbon_realisasi").delete().eq("kasbon_id", row.id);
+
+      if (realIds.length > 0) {
+        await supabase
+          .from("kas_harian")
+          .delete()
+          .eq("sumber_tabel", "kasbon_realisasi_item")
+          .in("sumber_id", realIds);
+      }
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_header")
+        .eq("sumber_id", row.id);
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_sisa")
+        .eq("sumber_id", row.id);
+
+      await supabase
+        .from("kasbon")
+        .update({
+          jumlah_realisasi: 0,
+          tanggal_realisasi: null,
+          status: "BELUM REALISASI",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", row.id)
+        .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id);
+
+      alert("Realisasi dibatalkan, kasbon kembali ke BELUM REALISASI.");
+      fetchData();
+      window.dispatchEvent(new Event("refresh-kas-harian"));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert("Gagal batal realisasi: " + msg);
+    }
+  };
+
   // --- format ddmmyy ---
   const formatTanggal = (tgl: string | Date): string =>
     tgl
@@ -934,12 +1003,25 @@ useEffect(() => {
                   </td>
                   <td className="p-2 border text-center">
                     <div className="flex justify-center gap-1">
-                      <button title="Edit" onClick={() => handleEdit(row)} className="text-blue-600">
-                        <FiEdit />
-                      </button>
-                      <button title="Hapus" onClick={() => handleDeleteSingle(row)} className="text-red-600">
-                        <FiTrash2 />
-                      </button>
+                      {row.status === "SELESAI" ? (
+                        <>
+                          <button title="Edit Realisasi" onClick={() => openEditRealisasi(row)} className="text-blue-600">
+                            <FiEdit />
+                          </button>
+                          <button title="Batal Kasbon (hapus realisasi)" onClick={() => handleCancelRealisasi(row)} className="text-red-600">
+                            <FiX />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button title="Edit" onClick={() => handleEdit(row)} className="text-blue-600">
+                            <FiEdit />
+                          </button>
+                          <button title="Hapus" onClick={() => handleDeleteSingle(row)} className="text-red-600">
+                            <FiTrash2 />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </td>
                   <td className="p-2 border text-center">{formatTanggal(row.tanggal)}</td>

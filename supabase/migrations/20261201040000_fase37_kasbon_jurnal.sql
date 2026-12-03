@@ -12,18 +12,32 @@
 --      Cash Advance (pokok kasbon)         KREDIT
 --    Bila realisasi > pokok: selisihnya Kas Shuttle KREDIT.
 --
--- C) Akun lawan manual dari kas_harian_detail kini dibaca
---    (Kas Keluar/Masuk tanpa kategori tidak lagi jatuh ke 610034).
+-- C) Akun lawan manual dari kas_harian_detail kini dibaca.
+--    Fallback realisasi tanpa akun pilihan = mapping kategori,
+--    lalu '610099 Biaya Lain-lain' (BUKAN 520021).
+--
+-- D) Akun '520021 Biaya Cash Advance' TIDAK dipakai. Jika pernah
+--    dibuat di DB, data dirujuk dipindah ke 610099 lalu akun
+--    dihapus. Dipastikan tidak ada 520021 saat deploy.
 --
 -- Idempoten: CREATE OR REPLACE.
 -- ============================================================
 
--- 0) Akun biaya Cash Advance (akun lawan default realisasi)
-INSERT INTO public.accounts (id, code, name, type, level, is_active, created_at, updated_at)
-SELECT gen_random_uuid(), '520021', 'Biaya Cash Advance', 'expense', 4, true, now(), now()
- WHERE NOT EXISTS (SELECT 1 FROM public.accounts WHERE code = '520021');
+-- 0) Bersihkan sisa akun 520021 (jika pernah ada)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.accounts WHERE code = '520021') AND
+     EXISTS (SELECT 1 FROM public.accounts WHERE code = '610099') THEN
+    UPDATE public.journal_details
+       SET account_id = (SELECT id FROM public.accounts WHERE code = '610099')
+     WHERE account_id = (SELECT id FROM public.accounts WHERE code = '520021');
+    UPDATE public.kas_harian_detail
+       SET account_id = (SELECT id FROM public.accounts WHERE code = '610099')
+     WHERE account_id = (SELECT id FROM public.accounts WHERE code = '520021');
+    DELETE FROM public.accounts WHERE code = '520021';
+  END IF;
+END $$;
 
--- 1) Fungsi rebuild dokumen kas
 CREATE OR REPLACE FUNCTION public._rebuild_kas_doc_journal(p_bukti text, p_tanggal date, p_entity uuid)
  RETURNS integer
  LANGUAGE plpgsql
@@ -46,7 +60,6 @@ AS $function$DECLARE
     v_desc        text;
     v_user        text;
     v_ca          uuid;
-    v_biaya_ca    uuid;
     v_kb_real     numeric := 0;
     v_kb_items    numeric := 0;
 BEGIN
@@ -59,7 +72,6 @@ BEGIN
     SELECT id INTO v_expense FROM public.accounts WHERE code = '520004';
     SELECT id INTO v_card    FROM public.accounts WHERE code = '112009';
     SELECT id INTO v_ca      FROM public.accounts WHERE code = '111002';
-    SELECT id INTO v_biaya_ca FROM public.accounts WHERE code = '520021';
 
     -- Header: baris kas pertama dokumen (kalau ada)
     SELECT * INTO v_head
@@ -200,7 +212,7 @@ BEGIN
                      LIMIT 1),
                    (SELECT a.id FROM public.accounts a
                      WHERE a.code = CASE WHEN k.jenis_transaksi = 'debet'
-                                         THEN '410013' ELSE '610034' END)
+                                         THEN '410013' ELSE '610099' END)
                ) AS lawan_acc
           FROM k
     ),
@@ -240,7 +252,20 @@ BEGIN
         SELECT COALESCE(
                    (SELECT d.account_id FROM public.kas_harian_detail d
                      WHERE d.kas_harian_id = kh.id ORDER BY d.id LIMIT 1),
-                   v_biaya_ca) AS account_id,
+                   (SELECT m.account_id FROM public.kas_harian_akun_mapping m
+                     WHERE COALESCE(m.sumber_tabel,'') = COALESCE(kh.sumber_tabel,'')
+                       AND m.kategori = kh.kategori
+                       AND m.jenis_transaksi = kh.jenis_transaksi
+                     LIMIT 1),
+                   (SELECT m.account_id FROM public.kas_harian_akun_mapping m
+                     WHERE m.sumber_tabel IS NULL
+                       AND m.kategori = kh.kategori
+                       AND m.jenis_transaksi = kh.jenis_transaksi
+                     LIMIT 1),
+                   (SELECT a.id FROM public.accounts a
+                     WHERE a.code = CASE WHEN kh.jenis_transaksi = 'debet'
+                                         THEN '410013' ELSE '610099' END)
+                  ) AS account_id,
                kh.nominal, 0::numeric, kh.keterangan
           FROM public.kas_harian kh
          WHERE kh.bukti_transaksi IS NOT DISTINCT FROM p_bukti
