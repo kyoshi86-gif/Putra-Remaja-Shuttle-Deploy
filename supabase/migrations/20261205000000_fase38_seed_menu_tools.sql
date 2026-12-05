@@ -8,7 +8,11 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM public.menus WHERE label = 'Tools' AND parent IS NULL) THEN
         INSERT INTO public.menus (label, path, access, icon, "order", order_index, component)
-        VALUES ('Tools', '/tools', 'Tools', NULL, 999, 999, 'Tools');
+        VALUES ('Tools', '/tools', 'Tools', 'FaTools', 999, 999, 'Tools');
+    ELSE
+        -- sudah ada (mungkin icon NULL dari versi sebelumnya) → pastikan icon FaTools
+        UPDATE public.menus SET icon = 'FaTools'
+         WHERE label = 'Tools' AND parent IS NULL AND (icon IS NULL OR icon <> 'FaTools');
     END IF;
 END $$;
 

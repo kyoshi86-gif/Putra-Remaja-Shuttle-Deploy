@@ -14,6 +14,7 @@ import {
   FaWrench,
   FaReceipt,
   FaWarehouse,
+  FaTools,
 } from "react-icons/fa";
 import { createPortal } from "react-dom";
 
@@ -51,6 +52,7 @@ const ICONS: Record<string, React.ComponentType<{ style?: React.CSSProperties }>
   FaWrench,
   FaReceipt,
   FaWarehouse,
+  FaTools,
 };
 
 const getIcon = (name?: string): React.ComponentType<{ style?: React.CSSProperties }> => {
