@@ -99,10 +99,13 @@ export default function Layout() {
         for (const sub of menu.sub ?? []) {
           if (sub.path && sub.label && !uniquePaths.has(sub.path)) {
             titles[sub.path] = sub.label;
-            hierarchyMap[sub.path] = [
-              { label: menu.label, path: menu.path || "/" },
-              { label: sub.label, path: sub.path },
-            ];
+            hierarchyMap[sub.path] =
+              menu.label === sub.label
+                ? [{ label: sub.label, path: sub.path }]
+                : [
+                    { label: menu.label, path: menu.path || "/" },
+                    { label: sub.label, path: sub.path },
+                  ];
             uniquePaths.add(sub.path);
           }
         }

@@ -312,6 +312,25 @@
     ]
   },
   {
+    "key": "Tools",
+    "label": "Tools",
+    "sub": [
+      {
+        "label": "Tools",
+        "access": "Tools",
+        "path": "/tools",
+        "component": "Tools"
+      },
+      {
+        "label": "Konversi Rekening Koran",
+        "access": "Tools -> Konversi",
+        "path": "/konversi",
+        "component": "tools/KonversiPage"
+      }
+    ],
+    "path": "/tools"
+  },
+  {
     "key": "Konfigurasi",
     "label": "Konfigurasi",
     "sub": [
