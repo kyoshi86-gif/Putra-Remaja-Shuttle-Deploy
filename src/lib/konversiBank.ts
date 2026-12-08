@@ -44,10 +44,10 @@ export const DEFAULT_OPTIONS: KonversiOptions = {
   gabungTransfer: false,
 };
 
-/** Baris jenis transaksi bank — selalu dibuang. */
+/** Baris jenis transaksi bank — dibuang. CATATAN: BI-FAST DB/CR DIPERTAHANKAN
+ * (satu-satunya penanda jenis transfer pada transaksi BI-FAST, mis. BIAYA TXN). */
 const HEADER_TRANSAKSI = [
   /^TRSF\s+E-BANKING\s+(CR|DB)\b/i,
-  /^BI-FAST\s+(DB|CR)\b/i,
   /^BA\s+JASA\s+E-BANKING\b/i,
   /^SETORAN\s+TUNAI\b/i,
   /^TARIKAN\s+TUNAI\b/i,
