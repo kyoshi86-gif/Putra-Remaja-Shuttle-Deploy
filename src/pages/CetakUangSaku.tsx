@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabaseClient";
 export default function CetakUangSaku() {
   const [searchParams] = useSearchParams();
   const autoPrint = searchParams.get("autoPrint") === "true";
+  const isKasbonMode = searchParams.get("jenis") === "kasbon";
 
   interface UangSakuRow {
     id: number;
@@ -59,6 +60,50 @@ export default function CetakUangSaku() {
   useEffect(() => {
     const fetchData = async () => {
       const raw = searchParams.get("no");
+      if (!raw) return;
+
+      if (isKasbonMode) {
+        const noKasbon = raw.trim().toUpperCase();
+        const { data: kb, error: kbErr } = await supabase
+          .from("kasbon")
+          .select("*")
+          .eq("no_kasbon", noKasbon)
+          .maybeSingle();
+
+        if (kbErr) {
+          console.error("❌ Gagal ambil data kasbon:", kbErr.message);
+          return;
+        }
+        if (!kb) {
+          console.warn("❌ Tidak ditemukan data kasbon:", noKasbon);
+          setData(null);
+          return;
+        }
+
+        setData({
+          id: kb.id,
+          no_uang_saku: kb.no_kasbon,
+          no_surat_jalan: kb.no_surat_jalan || "",
+          tanggal_berangkat: kb.tanggal_berangkat || "",
+          tanggal_kembali: kb.tanggal_kembali || "",
+          driver: kb.driver || "",
+          crew: kb.crew || "",
+          no_polisi: kb.no_polisi || "",
+          kode_unit: kb.kode_unit || "",
+          kode_rute: kb.kode_rute || "",
+          bbm: Number(kb.bbm ?? 0),
+          uang_makan: Number(kb.uang_makan ?? 0),
+          parkir: Number(kb.parkir ?? 0),
+          jumlah: Number(kb.jumlah_kasbon ?? 0),
+          kartu_etoll: kb.kartu_etoll || "",
+          user_id: kb.user_id || "",
+          keterangan: kb.keterangan || "",
+          tanggal: kb.tanggal || "",
+          waktu: kb.waktu || "",
+        });
+        return;
+      }
+
       const noUangSaku = normalizeNomor(raw);
       if (!noUangSaku) return;
 
@@ -83,7 +128,7 @@ export default function CetakUangSaku() {
     };
 
     fetchData();
-  }, [searchParams]);
+  }, [searchParams, isKasbonMode]);
 
   // === AUTOPRINT ===
   useEffect(() => {
@@ -142,7 +187,7 @@ export default function CetakUangSaku() {
 
       {/* JUDUL */}
       <h2 className="text-center font-bold underline mb-1 text-[16px]">
-        UANG SAKU DRIVER
+        {isKasbonMode ? "KASBON" : "UANG SAKU DRIVER"}
       </h2>
       <p className="text-center font-semibold mb-2">
         NO. &nbsp;&nbsp;{data.no_uang_saku}

@@ -78,6 +78,7 @@ export default function KasKasir() {
     potonganDriver: 0,
     realisasiSaku: 0,
     kasMasuk: 0,
+    realisasiKasbonSaku: 0,
     kasKeluar: 0,
     kasbon: 0,
     realisasiKasbon: 0,
@@ -342,11 +343,12 @@ export default function KasKasir() {
       const biayaEtoll =
         etollData?.reduce((t, r) => t + (r.biaya_etoll || 0), 0) || 0;
 
-      // 🔴 DEBET KASBON REALISASI (BATAS)
+      // 🔴 DEBET KASBON REALISASI REGULER (BATAS)
       const { data: debetKasbonData } = await supabase
         .from("kas_harian")
         .select("nominal")
         .eq("sumber_tabel", "kasbon_realisasi_header")
+        .or("kategori.is.null,kategori.neq.REALISASI_KASBON_SAKU")
         .eq("jenis_transaksi", "debet")
         .gte("tanggal", startDate)
         .lte("tanggal", endDate)
@@ -354,6 +356,20 @@ export default function KasKasir() {
 
       const debetKasbon =
         debetKasbonData?.reduce((t, r) => t + (r.nominal || 0), 0) || 0;
+
+      // 🔵 PENYEIMBANG KONVERSI KASBON UANG SAKU (KUS- -> US...)
+      const { data: realKasbonSakuData } = await supabase
+        .from("kas_harian")
+        .select("nominal")
+        .eq("sumber_tabel", "kasbon_realisasi_header")
+        .eq("kategori", "REALISASI_KASBON_SAKU")
+        .eq("jenis_transaksi", "debet")
+        .gte("tanggal", startDate)
+        .lte("tanggal", endDate)
+        .eq("entity_id", targetEntity);
+
+      const realisasiKasbonSaku =
+        realKasbonSakuData?.reduce((t, r) => t + (r.nominal || 0), 0) || 0;
 
       // 🔴 KREDIT REALISASI KASBON
       const { data: kreditKasbonData } = await supabase
@@ -380,6 +396,7 @@ export default function KasKasir() {
         potonganDriver,
         realisasiSaku,
         kasMasuk,
+        realisasiKasbonSaku,
         kasKeluar,
         kasbon,
         realisasiKasbon,
@@ -556,10 +573,21 @@ export default function KasKasir() {
               </span>
             </div>
 
+            {summary.realisasiKasbonSaku > 0 && (
+              <div className="flex justify-between py-1">
+                <span>Realisasi Kasbon Uang Saku</span>
+                <span className="font-semibold text-blue-700">
+                  {formatCurrency(summary.realisasiKasbonSaku)}
+                </span>
+              </div>
+            )}
+
             <div className="flex justify-between font-semibold border-t border-gray-300 mt-2 pt-2 text-gray-800">
               <span>Sub Total</span>
               <span className="text-blue-800">
-                {formatCurrency(summary.potonganDriver + summary.kasMasuk)}
+                {formatCurrency(
+                  summary.potonganDriver + summary.kasMasuk + summary.realisasiKasbonSaku
+                )}
               </span>
             </div>
           </div>
@@ -637,7 +665,7 @@ export default function KasKasir() {
             <span className="text-2xl font-extrabold">
               {formatCurrency(
                 summary.saldoAwal +
-                  (summary.potonganDriver + summary.kasMasuk) -
+                  (summary.potonganDriver + summary.kasMasuk + summary.realisasiKasbonSaku) -
                   (summary.uangSaku +
                     summary.premiDriver +
                     summary.perpalDriver +

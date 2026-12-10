@@ -376,10 +376,19 @@ useEffect(() => {
     );
   };
 
- // --- DELETE SELECTED ---
+  // --- DELETE SELECTED ---
   const handleDeleteSelected = async () => {
     if (selected.length === 0) return alert("Pilih data terlebih dahulu!");
     if (!confirm("Yakin ingin hapus data terpilih?")) return;
+
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+
+    // 0. Cek apakah ada Uang Saku hasil konversi dari Kasbon Uang Saku (KUS-)
+    const { data: linkedKasbons } = await supabase
+      .from("kasbon")
+      .select("id, driver, no_polisi, no_surat_jalan, tanggal_berangkat, kode_rute, keterangan")
+      .in("uang_saku_id", selected)
+      .eq("entity_id", targetEntity);
 
     // 1. Hapus dulu semua baris kas_harian yang terkait
     const { error: kasError } = await supabase
@@ -387,11 +396,52 @@ useEffect(() => {
       .delete()
       .eq("sumber_tabel", "uang_saku_driver")
       .in("sumber_id", selected)
-      .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id); // ✅ filter entity
+      .eq("entity_id", targetEntity); // ✅ filter entity
 
     if (kasError) {
       alert("❌ Gagal hapus data Kas Harian: " + kasError.message);
       return;
+    }
+
+    // 1b. Bila berasal dari konversi Kasbon Uang Saku, bersihkan header/sisa realisasinya & kembalikan status KUS ke BELUM REALISASI
+    if (linkedKasbons && linkedKasbons.length > 0) {
+      const kbIds = linkedKasbons.map((k) => k.id);
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_header")
+        .in("sumber_id", kbIds)
+        .eq("entity_id", targetEntity);
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_sisa")
+        .in("sumber_id", kbIds)
+        .eq("entity_id", targetEntity);
+
+      for (const kb of linkedKasbons) {
+        const tglFmt = kb.tanggal_berangkat
+          ? new Date(kb.tanggal_berangkat)
+              .toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" })
+              .replaceAll("/", "-")
+          : "";
+        const restoredKet = kb.driver
+          ? `Kasbon Uang Saku: ${kb.driver}; ${kb.no_polisi || ""}; ${kb.no_surat_jalan || ""}; ${tglFmt}; ${kb.kode_rute || ""}`
+          : kb.keterangan || "";
+        await supabase
+          .from("kasbon")
+          .update({
+            status: "BELUM REALISASI",
+            jumlah_realisasi: 0,
+            tanggal_realisasi: null,
+            uang_saku_id: null,
+            no_uang_saku: null,
+            keterangan: restoredKet,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", kb.id)
+          .eq("entity_id", targetEntity);
+      }
     }
 
     // 2. Hapus data utama dari uang_saku_driver
@@ -399,7 +449,7 @@ useEffect(() => {
       .from("uang_saku_driver")
       .delete()
       .in("id", selected)
-      .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id); // ✅ filter entity
+      .eq("entity_id", targetEntity); // ✅ filter entity
 
     if (usError) {
       alert("❌ Gagal hapus Uang Saku: " + usError.message);
@@ -489,17 +539,65 @@ useEffect(() => {
   const handleDelete = async (id: number) => {
     if (!confirm("Yakin ingin hapus data ini?")) return;
 
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+
+    // 0. Cek apakah Uang Saku ini berasal dari konversi Kasbon Uang Saku (KUS-)
+    const { data: linkedKasbon } = await supabase
+      .from("kasbon")
+      .select("id, driver, no_polisi, no_surat_jalan, tanggal_berangkat, kode_rute, keterangan")
+      .eq("uang_saku_id", id)
+      .eq("entity_id", targetEntity)
+      .maybeSingle();
+
     // 1. Hapus dulu di kas_harian
     const { error: kasError } = await supabase
       .from("kas_harian")
       .delete()
       .eq("sumber_tabel", "uang_saku_driver")
       .eq("sumber_id", id)
-      .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id); // ✅ filter entity
+      .eq("entity_id", targetEntity); // ✅ filter entity
 
     if (kasError) {
       alert("❌ Gagal menghapus data di Kas Harian: " + kasError.message);
       return;
+    }
+
+    if (linkedKasbon) {
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_header")
+        .eq("sumber_id", linkedKasbon.id)
+        .eq("entity_id", targetEntity);
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_sisa")
+        .eq("sumber_id", linkedKasbon.id)
+        .eq("entity_id", targetEntity);
+
+      const tglFmt = linkedKasbon.tanggal_berangkat
+        ? new Date(linkedKasbon.tanggal_berangkat)
+            .toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" })
+            .replaceAll("/", "-")
+        : "";
+      const restoredKet = linkedKasbon.driver
+        ? `Kasbon Uang Saku: ${linkedKasbon.driver}; ${linkedKasbon.no_polisi || ""}; ${linkedKasbon.no_surat_jalan || ""}; ${tglFmt}; ${linkedKasbon.kode_rute || ""}`
+        : linkedKasbon.keterangan || "";
+
+      await supabase
+        .from("kasbon")
+        .update({
+          status: "BELUM REALISASI",
+          jumlah_realisasi: 0,
+          tanggal_realisasi: null,
+          uang_saku_id: null,
+          no_uang_saku: null,
+          keterangan: restoredKet,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", linkedKasbon.id)
+        .eq("entity_id", targetEntity);
     }
 
     // 2. Hapus data utama di uang_saku_driver
@@ -507,7 +605,7 @@ useEffect(() => {
       .from("uang_saku_driver")
       .delete()
       .eq("id", id)
-      .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id); // ✅ filter entity
+      .eq("entity_id", targetEntity); // ✅ filter entity
 
     if (usError) {
       alert("❌ Gagal menghapus Uang Saku: " + usError.message);
@@ -636,6 +734,22 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
 
         if (!entityCtx) {
           alert("Entity context belum siap");
+          return false;
+        }
+
+        // Kunci keras per SJ: tolak bila SJ sudah dikunci di Kasbon Uang Saku aktif
+        const { data: lockedByKus } = await supabase
+          .from("kasbon")
+          .select("no_kasbon")
+          .eq("entity_id", targetEntity)
+          .eq("jenis_kasbon", "UANG_SAKU")
+          .eq("status", "BELUM REALISASI")
+          .eq("no_surat_jalan", formData.no_surat_jalan)
+          .limit(1);
+        if (lockedByKus && lockedByKus.length > 0) {
+          alert(
+            `❌ No. Surat Jalan ${formData.no_surat_jalan} sudah tercatat di Kasbon Uang Saku (${lockedByKus[0].no_kasbon}). Gunakan tombol "Jadikan Uang Saku" di menu Kasbon.`
+          );
           return false;
         }
 
@@ -775,7 +889,17 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
     "Rp " + (num ? num.toLocaleString("id-ID") : "0");
 
   // --- Tambahkan / ganti state & fetch di atas komponen ---
+  interface ActiveKusInfo {
+    id: number;
+    no_kasbon: string;
+    no_surat_jalan: string | null;
+    tanggal_berangkat: string | null;
+    kode_rute: string | null;
+    driver: string | null;
+    jumlah_kasbon: number;
+  }
   const [sjList, setSjList] = useState<SuratJalanRow[]>([]);
+  const [activeKusList, setActiveKusList] = useState<ActiveKusInfo[]>([]);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [sjSearch, setSjSearch] = useState("");
   const [showDropdown, setShowDropdown] = useState(false);
@@ -789,12 +913,32 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
           ? selectedEntityId
           : entityCtx.entity_id;
 
-      const { data, error } = await supabase
-        .rpc("get_sj_belum_saku", { entity_filter: targetEntity });
+      const [{ data, error }, { data: kusRows }] = await Promise.all([
+        supabase.rpc("get_sj_belum_saku", { entity_filter: targetEntity }),
+        supabase
+          .from("kasbon")
+          .select("id, no_kasbon, no_surat_jalan, tanggal_berangkat, kode_rute, driver, jumlah_kasbon")
+          .eq("entity_id", targetEntity)
+          .eq("jenis_kasbon", "UANG_SAKU")
+          .eq("status", "BELUM REALISASI"),
+      ]);
 
       if (error) throw error;
 
-      setSjList((data ?? []) as SuratJalanRow[]);
+      const activeKus = (kusRows ?? []) as ActiveKusInfo[];
+      setActiveKusList(activeKus);
+
+      const lockedSj = new Set(
+        activeKus
+          .filter((k) => k.no_surat_jalan)
+          .map((k) => String(k.no_surat_jalan).trim().toLowerCase())
+      );
+
+      const filteredSj = ((data ?? []) as SuratJalanRow[]).filter(
+        (sj) => !lockedSj.has(String(sj.no_surat_jalan || "").trim().toLowerCase())
+      );
+
+      setSjList(filteredSj);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error("❌ Gagal ambil SJ:", message);
@@ -944,6 +1088,44 @@ const handleSelectSj = (sj: SuratJalanRow) => {
           <h2 className="text-2xl font-semibold mb-4 text-center">
             Form Uang Saku Driver
           </h2>
+
+          {/* Banner Info Kuning Non-Blocking bila driver sedang memegang Kasbon Uang Saku (KUS-) aktif */}
+          {formData.driver &&
+            activeKusList.some(
+              (k) => k.driver && k.driver.trim().toLowerCase() === formData.driver.trim().toLowerCase()
+            ) && (
+              <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded p-3 mb-4 text-xs space-y-1">
+                <div className="font-bold">
+                  ℹ️ Info: Driver {formData.driver} saat ini sedang memegang Kasbon Uang Saku aktif:
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  {activeKusList
+                    .filter(
+                      (k) =>
+                        k.driver &&
+                        k.driver.trim().toLowerCase() === formData.driver.trim().toLowerCase()
+                    )
+                    .map((k) => (
+                      <li key={k.id}>
+                        <b>{k.no_kasbon}</b> — SJ: <b>{k.no_surat_jalan || "-"}</b> (Berangkat:{" "}
+                        {k.tanggal_berangkat
+                          ? new Date(k.tanggal_berangkat)
+                              .toLocaleDateString("id-ID", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                year: "numeric",
+                              })
+                              .replaceAll("/", "-")
+                          : "-"}
+                        , Rute: {k.kode_rute || "-"}) — <b>{formatRupiah(Number(k.jumlah_kasbon || 0))}</b>
+                      </li>
+                    ))}
+                </ul>
+                <div className="text-[11px] text-amber-800 pt-0.5">
+                  *Tidak memblokir simpan bila memang beda jadwal keberangkatan. Namun jika SJ ini adalah pengganti jadwal yang bergeser, gunakan tombol <b>Jadikan Uang Saku</b> di menu <b>Kasbon</b> agar tidak keluar uang dobel.
+                </div>
+              </div>
+            )}
 
           <form
             onSubmit={async (e: React.FormEvent<HTMLFormElement>) => {

@@ -1,7 +1,17 @@
 // src/pages/Kasbon.tsx
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { FiEdit, FiTrash2, FiPlus, FiRotateCcw, FiDownload, FiPrinter } from "react-icons/fi";
+import {
+  FiEdit,
+  FiTrash2,
+  FiPlus,
+  FiRotateCcw,
+  FiDownload,
+  FiPrinter,
+  FiCornerUpLeft,
+  FiArrowRightCircle,
+  FiX,
+} from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
 import { insertWithAutoNomor } from "../lib/dbUtils";
 import { getCustomUserId } from "../lib/authUser";
@@ -24,6 +34,52 @@ interface KasbonRow {
   user_id?: string | null;
   created_at?: string;
   updated_at?: string;
+  jenis_kasbon?: string | null;
+  no_surat_jalan?: string | null;
+  tanggal_berangkat?: string | null;
+  tanggal_kembali?: string | null;
+  driver?: string | null;
+  crew?: string | null;
+  no_polisi?: string | null;
+  kode_unit?: string | null;
+  kode_rute?: string | null;
+  bbm?: number | null;
+  uang_makan?: number | null;
+  parkir?: number | null;
+  kartu_etoll?: string | null;
+  uang_saku_id?: number | null;
+  no_uang_saku?: string | null;
+}
+
+interface SjOptionRow {
+  id?: number;
+  no_surat_jalan: string;
+  tanggal_berangkat: string;
+  tanggal_kembali: string;
+  driver: string;
+  crew: string;
+  no_polisi: string;
+  kode_unit: string;
+  kode_rute: string;
+}
+
+interface KusFormState {
+  id?: number;
+  no_dokumen: string;
+  tanggal: string;
+  no_surat_jalan: string;
+  tanggal_berangkat: string;
+  tanggal_kembali: string;
+  driver: string;
+  crew: string;
+  no_polisi: string;
+  kode_unit: string;
+  kode_rute: string;
+  bbm: number;
+  uang_makan: number;
+  parkir: number;
+  jumlah: number;
+  kartu_etoll: string;
 }
 
 // ---------- helper ----------
@@ -120,6 +176,38 @@ useEffect(() => {
   >([]);
   const [coaList, setCoaList] = useState<{ id: string; code: string; name: string }[]>([]);
 
+  // form pengembalian penuh dana kasbon (tanpa belanja)
+  const [showKembalikan, setShowKembalikan] = useState(false);
+  const [kasbonToReturn, setKasbonToReturn] = useState<KasbonRow | null>(null);
+  const [tanggalKembali, setTanggalKembali] = useState<string>("");
+  const [catatanKembali, setCatatanKembali] = useState<string>("");
+
+  // form Kasbon Uang Saku (KUS-) & Jadikan Uang Saku (konversi KUS- -> US...)
+  const [kusMode, setKusMode] = useState<"add_kus" | "edit_kus" | "convert_us" | null>(null);
+  const [sourceKasbonForUs, setSourceKasbonForUs] = useState<KasbonRow | null>(null);
+  const defaultKusForm: KusFormState = {
+    no_dokumen: "",
+    tanggal: "",
+    no_surat_jalan: "",
+    tanggal_berangkat: "",
+    tanggal_kembali: "",
+    driver: "",
+    crew: "",
+    no_polisi: "",
+    kode_unit: "",
+    kode_rute: "",
+    bbm: 0,
+    uang_makan: 0,
+    parkir: 0,
+    jumlah: 0,
+    kartu_etoll: "",
+  };
+  const [kusForm, setKusForm] = useState<KusFormState>(defaultKusForm);
+  const [sjList, setSjList] = useState<SjOptionRow[]>([]);
+  const [sjSearch, setSjSearch] = useState("");
+  const [showSjDropdown, setShowSjDropdown] = useState(false);
+  const [sjHighlightIdx, setSjHighlightIdx] = useState(-1);
+
   // derived / pagination
   useEffect(() => {
     if (selectAllRef.current) {
@@ -168,7 +256,10 @@ useEffect(() => {
     return (
       String(r.no_kasbon || "").toLowerCase().includes(q) ||
       String(r.keterangan || "").toLowerCase().includes(q) ||
-      String(r.status || "").toLowerCase().includes(q)
+      String(r.status || "").toLowerCase().includes(q) ||
+      String(r.driver || "").toLowerCase().includes(q) ||
+      String(r.no_surat_jalan || "").toLowerCase().includes(q) ||
+      String(r.no_uang_saku || "").toLowerCase().includes(q)
     );
   });
 
@@ -377,6 +468,15 @@ useEffect(() => {
   // ------------------------------------------------------------------------------------
   const handleDeleteSelected = async () => {
     if (selected.length === 0) return alert("Pilih data terlebih dahulu!");
+    const convertedRows = data.filter(
+      (r) => selected.includes(r.id) && r.status === "JADI UANG SAKU"
+    );
+    if (convertedRows.length > 0) {
+      alert(
+        `Kasbon ${convertedRows.map((r) => r.no_kasbon).join(", ")} sudah dikonversi menjadi Uang Saku Driver. Batalkan konversi (tombol ↺) terlebih dahulu sebelum menghapus.`
+      );
+      return;
+    }
     if (!confirm("Yakin ingin hapus data terpilih?")) return;
 
     try {
@@ -455,6 +555,12 @@ useEffect(() => {
   // HAPUS KASBON → hapus realisasi → hapus kas_harian terkait semuanya
   // ------------------------------------------------------------------------------------
   const handleDeleteSingle = async (row: KasbonRow) => {
+    if (row.status === "JADI UANG SAKU") {
+      alert(
+        `Kasbon ${row.no_kasbon} sudah dikonversi menjadi Uang Saku (${row.no_uang_saku || ""}). Batalkan konversi terlebih dahulu.`
+      );
+      return;
+    }
     if (!confirm("Yakin ingin hapus kasbon ini?")) return;
 
     try {
@@ -572,18 +678,20 @@ useEffect(() => {
   }));
 
   const openRealisasiForm = async () => {
-    // load kasbon yang belum selesai
+    // load kasbon REGULER yang belum selesai / belum dikembalikan
     try {
       const { data: rows, error } = await supabase
         .from("kasbon")
         .select("*")
-        .neq("status", "SELESAI")
+        .neq("jenis_kasbon", "UANG_SAKU")
+        .not("status", "in", '("SELESAI","DIKEMBALIKAN","JADI UANG SAKU")')
         .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id) // ✅ filter outlet
         .order("tanggal", { ascending: false });
       if (error) throw error;
       setRealisasiKasbonList((rows || []) as KasbonRow[]);
       setSelectedKasbonForRealisasi(null);
       setRealisasiRows([]);
+      setTanggalRealisasi(getTodayLocal());
       setShowRealisasi(true);
     } catch (err) {
       console.error(err);
@@ -663,9 +771,9 @@ useEffect(() => {
       await supabase.from("kas_harian").delete().eq("sumber_tabel", "kasbon_realisasi_header").eq("sumber_id", kasbonId).eq("entity_id", targetEntity);
       await supabase.from("kas_harian").delete().eq("sumber_tabel", "kasbon_realisasi_sisa").eq("sumber_id", kasbonId).eq("entity_id", targetEntity);
 
-      // hitung kasbon - realisasi
-      // header = pokok kasbon penuh; sisa = selisih realisasi
-      const debetKasbon = jumlahKasbon;
+      // hitung kasbon - realisasi (Opsi B: header = bagian kasbon terpakai; sisa = uang tunai kembali)
+      // debetKasbon + sisaKasbon selalu = jumlahKasbon, sehingga net Kas Harian = +(sisa) atau -(over)
+      const debetKasbon = Math.min(jumlahKasbon, totalRealisasi);
       const sisaKasbon = Math.max(jumlahKasbon - totalRealisasi, 0);
 
       // 1️⃣ INSERT KASBON (DEBET)
@@ -790,8 +898,12 @@ useEffect(() => {
     }
   };
 
-  // ---------- edit single kasbon: open in add form with row ----------
+  // ---------- edit single kasbon: open in add form or KUS modal ----------
   const handleEdit = (row: KasbonRow) => {
+    if (row.jenis_kasbon === "UANG_SAKU") {
+      openKusModal("edit_kus", row);
+      return;
+    }
     openAddForm(row);
   };
 
@@ -803,6 +915,7 @@ useEffect(() => {
         prev.some((r) => r.id === row.id) ? prev : [row, ...prev]
       );
       setSelectedKasbonForRealisasi({ ...row });
+      setTanggalRealisasi(row.tanggal_realisasi || getTodayLocal());
       await fetchRealisasi(row.id);
       setShowRealisasi(true);
     } catch (err: unknown) {
@@ -811,9 +924,856 @@ useEffect(() => {
     }
   };
 
-  // ---------- BATAL KASBON: hapus realisasi & kembalikan ke BELUM REALISASI ----------
+  // ---------- KASBON UANG SAKU (KUS-) & JADIKAN UANG SAKU (US...) ----------
+  const getKusPrefix = (targetEntity?: string | null) => {
+    if (entityCtx?.tipe === "outlet") return `${entityCtx.kode}-KUS-`;
+    if (targetEntity && entityCtx && targetEntity !== entityCtx.entity_id) {
+      const ent = entities.find((e) => e.id === targetEntity);
+      return ent?.kode ? `${ent.kode}-KUS-` : "KUS-";
+    }
+    return "KUS-";
+  };
+
+  const getUsPrefix = (targetEntity?: string | null) => {
+    if (entityCtx?.tipe === "outlet") return `${entityCtx.kode}-US`;
+    if (targetEntity && entityCtx && targetEntity !== entityCtx.entity_id) {
+      const ent = entities.find((e) => e.id === targetEntity);
+      return ent?.kode ? `${ent.kode}-US` : "US";
+    }
+    return "US";
+  };
+
+  const openPrintSlipKasbon = (noKasbon: string) => {
+    window.open(
+      `/cetak-uang-saku?jenis=kasbon&no=${encodeURIComponent(noKasbon)}&autoPrint=true`,
+      "_blank"
+    );
+  };
+
+  const openPrintSlipUangSaku = (noUs: string) => {
+    window.open(
+      `/cetak-uang-saku?no=${encodeURIComponent(noUs)}&autoPrint=true`,
+      "_blank"
+    );
+  };
+
+  useEffect(() => {
+    setKusForm((prev) => ({
+      ...prev,
+      jumlah: (Number(prev.bbm) || 0) + (Number(prev.uang_makan) || 0) + (Number(prev.parkir) || 0),
+    }));
+  }, [kusForm.bbm, kusForm.uang_makan, kusForm.parkir]);
+
+  const fetchAvailableSjForKus = async (excludeKasbonId?: number, keepCurrentSj?: KasbonRow) => {
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+    if (!targetEntity) return;
+
+    const [{ data: rpcRows, error: rpcErr }, { data: activeKus }] = await Promise.all([
+      supabase.rpc("get_sj_belum_saku", { entity_filter: targetEntity }),
+      supabase
+        .from("kasbon")
+        .select("id, no_surat_jalan")
+        .eq("entity_id", targetEntity)
+        .eq("jenis_kasbon", "UANG_SAKU")
+        .eq("status", "BELUM REALISASI"),
+    ]);
+
+    if (rpcErr) {
+      console.error("Gagal ambil daftar SJ aktif:", rpcErr.message);
+      setSjList([]);
+      return;
+    }
+
+    const lockedSj = new Set(
+      (activeKus || [])
+        .filter((k) => k.id !== excludeKasbonId && k.no_surat_jalan)
+        .map((k) => String(k.no_surat_jalan).trim().toLowerCase())
+    );
+
+    const available = ((rpcRows || []) as SjOptionRow[]).filter(
+      (sj) => !lockedSj.has(String(sj.no_surat_jalan || "").trim().toLowerCase())
+    );
+
+    // Pastikan SJ awal dari kasbon yang sedang diedit / dikonversi tetap ada di list pilihan
+    if (
+      keepCurrentSj?.no_surat_jalan &&
+      !available.some((s) => s.no_surat_jalan === keepCurrentSj.no_surat_jalan)
+    ) {
+      available.unshift({
+        no_surat_jalan: keepCurrentSj.no_surat_jalan,
+        tanggal_berangkat: keepCurrentSj.tanggal_berangkat || "",
+        tanggal_kembali: keepCurrentSj.tanggal_kembali || "",
+        driver: keepCurrentSj.driver || "",
+        crew: keepCurrentSj.crew || "",
+        no_polisi: keepCurrentSj.no_polisi || "",
+        kode_unit: keepCurrentSj.kode_unit || "",
+        kode_rute: keepCurrentSj.kode_rute || "",
+      });
+    }
+
+    setSjList(available);
+  };
+
+  const openKusModal = async (
+    mode: "add_kus" | "edit_kus" | "convert_us",
+    row?: KasbonRow
+  ) => {
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+    if (!targetEntity) {
+      alert("Entity belum siap, silakan tunggu atau pilih outlet.");
+      return;
+    }
+
+    const today = getTodayLocal();
+    await fetchAvailableSjForKus(row?.id, row);
+    setShowSjDropdown(false);
+    setSjHighlightIdx(-1);
+
+    if (mode === "add_kus") {
+      const prefix = getKusPrefix(targetEntity);
+      const preview = await insertWithAutoNomor({
+        table: "kasbon",
+        prefix,
+        nomorField: "no_kasbon",
+        data: { entity_id: targetEntity },
+        entityId: targetEntity,
+        previewOnly: true,
+        tanggal: today,
+        monthlyReset: true,
+      });
+      setSourceKasbonForUs(null);
+      setSjSearch("");
+      setKusForm({
+        ...defaultKusForm,
+        no_dokumen: preview.nomor || "",
+        tanggal: today,
+      });
+      setKusMode("add_kus");
+      return;
+    }
+
+    if (mode === "edit_kus" && row) {
+      setSourceKasbonForUs(null);
+      setSjSearch(row.no_surat_jalan || "");
+      setKusForm({
+        id: row.id,
+        no_dokumen: row.no_kasbon,
+        tanggal: row.tanggal || today,
+        no_surat_jalan: row.no_surat_jalan || "",
+        tanggal_berangkat: row.tanggal_berangkat || "",
+        tanggal_kembali: row.tanggal_kembali || "",
+        driver: row.driver || "",
+        crew: row.crew || "",
+        no_polisi: row.no_polisi || "",
+        kode_unit: row.kode_unit || "",
+        kode_rute: row.kode_rute || "",
+        bbm: Number(row.bbm ?? 0),
+        uang_makan: Number(row.uang_makan ?? 0),
+        parkir: Number(row.parkir ?? 0),
+        jumlah: Number(row.jumlah_kasbon ?? 0),
+        kartu_etoll: row.kartu_etoll || "",
+      });
+      setKusMode("edit_kus");
+      return;
+    }
+
+    if (mode === "convert_us" && row) {
+      const convDate = row.tanggal && row.tanggal > today ? row.tanggal : today;
+      const usPrefix = getUsPrefix(targetEntity);
+      const previewUs = await insertWithAutoNomor({
+        table: "uang_saku_driver",
+        prefix: usPrefix,
+        nomorField: "no_uang_saku",
+        data: { entity_id: targetEntity },
+        entityId: targetEntity,
+        previewOnly: true,
+        tanggal: convDate,
+      });
+      setSourceKasbonForUs(row);
+      setSjSearch(row.no_surat_jalan || "");
+      setKusForm({
+        id: row.id,
+        no_dokumen: previewUs.nomor || "",
+        tanggal: convDate,
+        no_surat_jalan: row.no_surat_jalan || "",
+        tanggal_berangkat: row.tanggal_berangkat || "",
+        tanggal_kembali: row.tanggal_kembali || "",
+        driver: row.driver || "",
+        crew: row.crew || "",
+        no_polisi: row.no_polisi || "",
+        kode_unit: row.kode_unit || "",
+        kode_rute: row.kode_rute || "",
+        bbm: Number(row.bbm ?? 0),
+        uang_makan: Number(row.uang_makan ?? 0),
+        parkir: Number(row.parkir ?? 0),
+        jumlah: Number(row.jumlah_kasbon ?? 0),
+        kartu_etoll: row.kartu_etoll || "",
+      });
+      setKusMode("convert_us");
+    }
+  };
+
+  const closeKusModal = () => {
+    setKusMode(null);
+    setSourceKasbonForUs(null);
+    setKusForm(defaultKusForm);
+    setSjSearch("");
+    setShowSjDropdown(false);
+    setSjHighlightIdx(-1);
+  };
+
+  const handleSelectSjInKus = (sj: SjOptionRow) => {
+    setKusForm((prev) => ({
+      ...prev,
+      no_surat_jalan: sj.no_surat_jalan || "",
+      tanggal_berangkat: sj.tanggal_berangkat || "",
+      tanggal_kembali: sj.tanggal_kembali || "",
+      driver: sj.driver || "",
+      crew: sj.crew || "",
+      no_polisi: sj.no_polisi || "",
+      kode_unit: sj.kode_unit || "",
+      kode_rute: sj.kode_rute || "",
+    }));
+    setSjSearch(sj.no_surat_jalan || "");
+    setShowSjDropdown(false);
+  };
+
+  // Daftar Kasbon Uang Saku aktif lain milik driver yang sedang dipilih (banner info non-blocking)
+  const activeDriverKusList = data.filter((r) => {
+    if (r.jenis_kasbon !== "UANG_SAKU" || r.status !== "BELUM REALISASI") return false;
+    if (!kusForm.driver || !r.driver) return false;
+    if (kusForm.id && r.id === kusForm.id) return false;
+    return r.driver.trim().toLowerCase() === kusForm.driver.trim().toLowerCase();
+  });
+
+  const handleSubmitKusModal = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isSaving || !kusMode) return;
+
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+    if (!targetEntity) {
+      alert("Entity tidak ditemukan, silakan login ulang.");
+      return;
+    }
+
+    const wajibFields: { key: keyof KusFormState; label: string }[] = [
+      { key: "tanggal", label: kusMode === "convert_us" ? "Tanggal Uang Saku" : "Tanggal Kasbon" },
+      { key: "no_surat_jalan", label: "No Surat Jalan" },
+      { key: "driver", label: "Driver" },
+      { key: "no_polisi", label: "No Polisi" },
+      { key: "kode_rute", label: "Kode Rute" },
+      { key: "tanggal_berangkat", label: "Tanggal Berangkat" },
+      { key: "tanggal_kembali", label: "Tanggal Kembali" },
+    ];
+    for (const f of wajibFields) {
+      const val = kusForm[f.key];
+      if (!val || String(val).trim() === "") {
+        alert(`${f.label} wajib diisi (pilih No Surat Jalan dari daftar).`);
+        return;
+      }
+    }
+
+    const totalNominal =
+      (Number(kusForm.bbm) || 0) + (Number(kusForm.uang_makan) || 0) + (Number(kusForm.parkir) || 0);
+    if (totalNominal <= 0) {
+      alert("Nominal BBM / Uang Makan / Parkir harus lebih dari Rp 0.");
+      return;
+    }
+
+    if (kusMode === "convert_us" && sourceKasbonForUs?.tanggal && kusForm.tanggal < sourceKasbonForUs.tanggal) {
+      alert(
+        `Tanggal Uang Saku (${formatTanggal(kusForm.tanggal)}) tidak boleh sebelum tanggal Kasbon dibuat (${formatTanggal(
+          sourceKasbonForUs.tanggal
+        )}).`
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const now = new Date();
+      const waktuNow = now.toTimeString().slice(0, 8);
+      const currentUser = String((await getCustomUserId()) || "");
+
+      // Kunci keras per No Surat Jalan: pastikan SJ belum dipakai di uang_saku_driver atau KUS aktif lain
+      const [{ data: existingUs }, { data: existingKus }] = await Promise.all([
+        supabase
+          .from("uang_saku_driver")
+          .select("id, no_uang_saku")
+          .eq("entity_id", targetEntity)
+          .eq("no_surat_jalan", kusForm.no_surat_jalan)
+          .limit(1),
+        supabase
+          .from("kasbon")
+          .select("id, no_kasbon")
+          .eq("entity_id", targetEntity)
+          .eq("jenis_kasbon", "UANG_SAKU")
+          .eq("status", "BELUM REALISASI")
+          .eq("no_surat_jalan", kusForm.no_surat_jalan),
+      ]);
+
+      if (existingUs && existingUs.length > 0) {
+        alert(
+          `No. Surat Jalan ${kusForm.no_surat_jalan} sudah tercatat di Uang Saku Driver (${existingUs[0].no_uang_saku}).`
+        );
+        return;
+      }
+      const otherKus = (existingKus || []).filter((k) => k.id !== kusForm.id);
+      if (otherKus.length > 0) {
+        alert(
+          `No. Surat Jalan ${kusForm.no_surat_jalan} sudah dikunci oleh Kasbon Uang Saku aktif (${otherKus[0].no_kasbon}).`
+        );
+        return;
+      }
+
+      const tglBerangkatFmt = formatTanggal(kusForm.tanggal_berangkat);
+      const ketKus = `Kasbon Uang Saku: ${kusForm.driver}; ${kusForm.no_polisi}; ${kusForm.no_surat_jalan}; ${tglBerangkatFmt}; ${kusForm.kode_rute}`;
+
+      if (kusMode === "add_kus") {
+        const prefix = getKusPrefix(targetEntity);
+        const gen = await insertWithAutoNomor({
+          table: "kasbon",
+          prefix,
+          nomorField: "no_kasbon",
+          data: { entity_id: targetEntity },
+          entityId: targetEntity,
+          previewOnly: true,
+          tanggal: kusForm.tanggal,
+          monthlyReset: true,
+        });
+        if (!gen.success || !gen.nomor) {
+          throw new Error(gen.error || "Gagal membuat nomor KUS-");
+        }
+        const finalNo = gen.nomor;
+
+        const { data: insertedKb, error: kbErr } = await supabase
+          .from("kasbon")
+          .insert({
+            tanggal: kusForm.tanggal,
+            waktu: waktuNow,
+            no_kasbon: finalNo,
+            keterangan: ketKus,
+            jumlah_kasbon: totalNominal,
+            jumlah_realisasi: 0,
+            status: "BELUM REALISASI",
+            user_id: currentUser,
+            entity_id: targetEntity,
+            jenis_kasbon: "UANG_SAKU",
+            no_surat_jalan: kusForm.no_surat_jalan,
+            tanggal_berangkat: kusForm.tanggal_berangkat,
+            tanggal_kembali: kusForm.tanggal_kembali,
+            driver: kusForm.driver,
+            crew: kusForm.crew || null,
+            no_polisi: kusForm.no_polisi,
+            kode_unit: kusForm.kode_unit || null,
+            kode_rute: kusForm.kode_rute,
+            bbm: Number(kusForm.bbm) || 0,
+            uang_makan: Number(kusForm.uang_makan) || 0,
+            parkir: Number(kusForm.parkir) || 0,
+            kartu_etoll: kusForm.kartu_etoll || null,
+            created_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          })
+          .select("*")
+          .single();
+        if (kbErr) throw kbErr;
+
+        const { error: khErr } = await supabase.from("kas_harian").insert({
+          tanggal: kusForm.tanggal,
+          waktu: waktuNow,
+          bukti_transaksi: finalNo,
+          keterangan: ketKus,
+          jenis_transaksi: "kredit",
+          nominal: totalNominal,
+          saldo_awal: 0,
+          saldo_akhir: 0,
+          user_id: currentUser,
+          sumber_id: insertedKb.id,
+          sumber_tabel: "kasbon",
+          entity_id: targetEntity,
+          created_at: now.toISOString(),
+          updated_at: now.toISOString(),
+        });
+        if (khErr) throw khErr;
+
+        closeKusModal();
+        await fetchData();
+        window.dispatchEvent(new Event("refresh-kas-harian"));
+
+        if (window.confirm(`Kasbon Uang Saku ${finalNo} berhasil disimpan. Cetak Bukti Kasbon?`)) {
+          openPrintSlipKasbon(finalNo);
+        }
+        return;
+      }
+
+      if (kusMode === "edit_kus" && kusForm.id) {
+        const { error: upKbErr } = await supabase
+          .from("kasbon")
+          .update({
+            tanggal: kusForm.tanggal,
+            waktu: waktuNow,
+            keterangan: ketKus,
+            jumlah_kasbon: totalNominal,
+            no_surat_jalan: kusForm.no_surat_jalan,
+            tanggal_berangkat: kusForm.tanggal_berangkat,
+            tanggal_kembali: kusForm.tanggal_kembali,
+            driver: kusForm.driver,
+            crew: kusForm.crew || null,
+            no_polisi: kusForm.no_polisi,
+            kode_unit: kusForm.kode_unit || null,
+            kode_rute: kusForm.kode_rute,
+            bbm: Number(kusForm.bbm) || 0,
+            uang_makan: Number(kusForm.uang_makan) || 0,
+            parkir: Number(kusForm.parkir) || 0,
+            kartu_etoll: kusForm.kartu_etoll || null,
+            updated_at: now.toISOString(),
+          })
+          .eq("id", kusForm.id)
+          .eq("entity_id", targetEntity);
+        if (upKbErr) throw upKbErr;
+
+        const { error: upKhErr } = await supabase
+          .from("kas_harian")
+          .update({
+            tanggal: kusForm.tanggal,
+            waktu: waktuNow,
+            keterangan: ketKus,
+            nominal: totalNominal,
+            updated_at: now.toISOString(),
+          })
+          .eq("sumber_tabel", "kasbon")
+          .eq("sumber_id", kusForm.id)
+          .eq("entity_id", targetEntity);
+        if (upKhErr) throw upKhErr;
+
+        const savedNo = kusForm.no_dokumen;
+        closeKusModal();
+        await fetchData();
+        window.dispatchEvent(new Event("refresh-kas-harian"));
+
+        if (window.confirm(`Kasbon Uang Saku ${savedNo} berhasil diupdate. Cetak Bukti Kasbon?`)) {
+          openPrintSlipKasbon(savedNo);
+        }
+        return;
+      }
+
+      if (kusMode === "convert_us" && sourceKasbonForUs) {
+        const usPrefix = getUsPrefix(targetEntity);
+        const genUs = await insertWithAutoNomor({
+          table: "uang_saku_driver",
+          prefix: usPrefix,
+          nomorField: "no_uang_saku",
+          data: { entity_id: targetEntity },
+          entityId: targetEntity,
+          previewOnly: true,
+          tanggal: kusForm.tanggal,
+        });
+        if (!genUs.success || !genUs.nomor) {
+          throw new Error(genUs.error || "Gagal membuat nomor Uang Saku Driver");
+        }
+        const finalNoUs = genUs.nomor;
+        const pokokKasbon = Number(sourceKasbonForUs.jumlah_kasbon) || 0;
+        const debetHeader = Math.min(pokokKasbon, totalNominal);
+        const sisaKasbon = Math.max(pokokKasbon - totalNominal, 0);
+
+        // 1. Insert baris resmi ke uang_saku_driver (agar otomatis nyambung ke Premi Driver)
+        const { data: insertedUs, error: usErr } = await supabase
+          .from("uang_saku_driver")
+          .insert({
+            tanggal: kusForm.tanggal,
+            no_uang_saku: finalNoUs,
+            no_surat_jalan: kusForm.no_surat_jalan,
+            tanggal_berangkat: kusForm.tanggal_berangkat,
+            tanggal_kembali: kusForm.tanggal_kembali,
+            driver: kusForm.driver,
+            crew: kusForm.crew || "",
+            no_polisi: kusForm.no_polisi,
+            kode_unit: kusForm.kode_unit || "",
+            kode_rute: kusForm.kode_rute,
+            bbm: Number(kusForm.bbm) || 0,
+            uang_makan: Number(kusForm.uang_makan) || 0,
+            parkir: Number(kusForm.parkir) || 0,
+            jumlah: totalNominal,
+            kartu_etoll: kusForm.kartu_etoll || "",
+            entity_id: targetEntity,
+          })
+          .select("id")
+          .single();
+        if (usErr || !insertedUs?.id) throw usErr || new Error("Gagal menyimpan uang_saku_driver");
+
+        // 2. Insert pasangan baris di kas_harian (pola Opsi B dengan bukti_transaksi = finalNoUs)
+        const { error: khHdrErr } = await supabase.from("kas_harian").insert({
+          tanggal: kusForm.tanggal,
+          waktu: waktuNow,
+          bukti_transaksi: finalNoUs,
+          keterangan: `Realisasi Kasbon Uang Saku ${sourceKasbonForUs.no_kasbon} (→ ${finalNoUs})`,
+          kategori: "REALISASI_KASBON_SAKU",
+          jenis_transaksi: "debet",
+          nominal: debetHeader,
+          saldo_awal: 0,
+          saldo_akhir: 0,
+          user_id: currentUser,
+          sumber_tabel: "kasbon_realisasi_header",
+          sumber_id: sourceKasbonForUs.id,
+          entity_id: targetEntity,
+          created_at: now.toISOString(),
+          updated_at: now.toISOString(),
+        });
+        if (khHdrErr) throw khHdrErr;
+
+        if (sisaKasbon > 0) {
+          const { error: khSisaErr } = await supabase.from("kas_harian").insert({
+            tanggal: kusForm.tanggal,
+            waktu: waktuNow,
+            bukti_transaksi: finalNoUs,
+            keterangan: `Sisa Kasbon Uang Saku ${sourceKasbonForUs.no_kasbon} (→ ${finalNoUs})`,
+            jenis_transaksi: "debet",
+            nominal: sisaKasbon,
+            saldo_awal: 0,
+            saldo_akhir: 0,
+            user_id: currentUser,
+            sumber_tabel: "kasbon_realisasi_sisa",
+            sumber_id: sourceKasbonForUs.id,
+            entity_id: targetEntity,
+            created_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          });
+          if (khSisaErr) throw khSisaErr;
+        }
+
+        const ketUs = `Uang Saku Driver ${kusForm.driver}; ${kusForm.no_polisi}; ${kusForm.no_surat_jalan}; ${tglBerangkatFmt}; ${kusForm.kode_rute} (dari ${sourceKasbonForUs.no_kasbon})`;
+        const { data: insertedKasUs, error: khUsErr } = await supabase
+          .from("kas_harian")
+          .insert({
+            tanggal: kusForm.tanggal,
+            waktu: waktuNow,
+            bukti_transaksi: finalNoUs,
+            keterangan: ketUs,
+            kategori: "UANG_SAKU",
+            jenis_transaksi: "kredit",
+            nominal: totalNominal,
+            saldo_awal: 0,
+            saldo_akhir: 0,
+            user_id: currentUser,
+            sumber_tabel: "uang_saku_driver",
+            sumber_id: insertedUs.id,
+            entity_id: targetEntity,
+            created_at: now.toISOString(),
+            updated_at: now.toISOString(),
+          })
+          .select("id")
+          .single();
+        if (khUsErr || !insertedKasUs?.id) throw khUsErr || new Error("Gagal menyimpan kas_harian uang saku");
+
+        await supabase
+          .from("uang_saku_driver")
+          .update({ id_kas_harian: insertedKasUs.id })
+          .eq("id", insertedUs.id);
+
+        // 3. Pastikan jurnal reklasifikasi (Dr Uang Muka Sangu 113003 / Cr Cash Advance 111002 + selisih kas bila ada) terbentuk
+        try {
+          await supabase.rpc("_rebuild_kas_doc_journal", {
+            p_bukti: finalNoUs,
+            p_tanggal: kusForm.tanggal,
+            p_entity: targetEntity,
+          });
+        } catch (e) {
+          console.warn("Rebuild jurnal konversi uang saku gagal:", e);
+        }
+
+        // 4. Update status kasbon asal -> JADI UANG SAKU
+        const { error: upSrcErr } = await supabase
+          .from("kasbon")
+          .update({
+            status: "JADI UANG SAKU",
+            tanggal_realisasi: kusForm.tanggal,
+            waktu: waktuNow,
+            jumlah_realisasi: totalNominal,
+            uang_saku_id: insertedUs.id,
+            no_uang_saku: finalNoUs,
+            no_surat_jalan: kusForm.no_surat_jalan,
+            tanggal_berangkat: kusForm.tanggal_berangkat,
+            tanggal_kembali: kusForm.tanggal_kembali,
+            driver: kusForm.driver,
+            crew: kusForm.crew || null,
+            no_polisi: kusForm.no_polisi,
+            kode_unit: kusForm.kode_unit || null,
+            kode_rute: kusForm.kode_rute,
+            bbm: Number(kusForm.bbm) || 0,
+            uang_makan: Number(kusForm.uang_makan) || 0,
+            parkir: Number(kusForm.parkir) || 0,
+            kartu_etoll: kusForm.kartu_etoll || null,
+            keterangan: `${ketKus} (→ ${finalNoUs})`,
+            updated_at: now.toISOString(),
+          })
+          .eq("id", sourceKasbonForUs.id)
+          .eq("entity_id", targetEntity);
+        if (upSrcErr) throw upSrcErr;
+
+        closeKusModal();
+        await fetchData();
+        window.dispatchEvent(new Event("refresh-kas-harian"));
+
+        if (
+          window.confirm(
+            `Kasbon ${sourceKasbonForUs.no_kasbon} berhasil dijadikan Uang Saku Driver ${finalNoUs}. Cetak Bukti Uang Saku Driver?`
+          )
+        ) {
+          openPrintSlipUangSaku(finalNoUs);
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert("Gagal menyimpan Kasbon Uang Saku: " + msg);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleCancelKonversiUangSaku = async (row: KasbonRow) => {
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+    if (!targetEntity) return;
+
+    // Pastikan belum dipakai di Premi Driver
+    if (row.no_surat_jalan) {
+      const { data: premiRows } = await supabase
+        .from("premi_driver")
+        .select("id, no_premi_driver")
+        .eq("entity_id", targetEntity)
+        .eq("no_surat_jalan", row.no_surat_jalan)
+        .limit(1);
+      if (premiRows && premiRows.length > 0) {
+        alert(
+          `Tidak dapat membatalkan konversi karena Surat Jalan ${row.no_surat_jalan} sudah diproses di Premi Driver (${premiRows[0].no_premi_driver}).`
+        );
+        return;
+      }
+    }
+
+    if (
+      !confirm(
+        `Yakin batalkan konversi ${row.no_kasbon} → ${row.no_uang_saku || "Uang Saku"}? Data Uang Saku Driver & jurnal konversinya akan dihapus, dan kasbon kembali ke status BELUM REALISASI.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      if (row.uang_saku_id) {
+        await supabase
+          .from("kas_harian")
+          .delete()
+          .eq("sumber_tabel", "uang_saku_driver")
+          .eq("sumber_id", row.uang_saku_id)
+          .eq("entity_id", targetEntity);
+
+        await supabase
+          .from("uang_saku_driver")
+          .delete()
+          .eq("id", row.uang_saku_id)
+          .eq("entity_id", targetEntity);
+      }
+
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_header")
+        .eq("sumber_id", row.id)
+        .eq("entity_id", targetEntity);
+
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_sisa")
+        .eq("sumber_id", row.id)
+        .eq("entity_id", targetEntity);
+
+      const tglBerangkatFmt = row.tanggal_berangkat ? formatTanggal(row.tanggal_berangkat) : "";
+      const restoredKet = row.driver
+        ? `Kasbon Uang Saku: ${row.driver}; ${row.no_polisi || ""}; ${row.no_surat_jalan || ""}; ${tglBerangkatFmt}; ${row.kode_rute || ""}`
+        : row.keterangan || "";
+
+      await supabase
+        .from("kasbon")
+        .update({
+          jumlah_realisasi: 0,
+          tanggal_realisasi: null,
+          status: "BELUM REALISASI",
+          uang_saku_id: null,
+          no_uang_saku: null,
+          keterangan: restoredKet,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", row.id)
+        .eq("entity_id", targetEntity);
+
+      alert("Konversi Uang Saku dibatalkan, kasbon kembali ke BELUM REALISASI.");
+      fetchData();
+      window.dispatchEvent(new Event("refresh-kas-harian"));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert("Gagal membatalkan konversi Uang Saku: " + msg);
+    }
+  };
+
+  // ---------- KEMBALIKAN DANA PENUH (100% kembali ke kas tanpa belanja) ----------
+  const getTodayLocal = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+      now.getDate()
+    ).padStart(2, "0")}`;
+  };
+
+  const openKembalikanModal = (row: KasbonRow, presetDate?: string) => {
+    const today = getTodayLocal();
+    const initialDate =
+      presetDate && presetDate.trim() !== ""
+        ? presetDate
+        : row.tanggal && row.tanggal > today
+        ? row.tanggal
+        : today;
+    setKasbonToReturn(row);
+    setTanggalKembali(initialDate);
+    setCatatanKembali("");
+    setShowKembalikan(true);
+  };
+
+  const handleSaveKembalikan = async () => {
+    if (isSaving || !kasbonToReturn) return;
+    if (!tanggalKembali || !tanggalKembali.trim()) {
+      alert("Tanggal pengembalian wajib diisi.");
+      return;
+    }
+    if (kasbonToReturn.tanggal && tanggalKembali < kasbonToReturn.tanggal) {
+      alert(
+        `Tanggal pengembalian (${formatTanggal(tanggalKembali)}) tidak boleh sebelum tanggal kasbon dibuat (${formatTanggal(
+          kasbonToReturn.tanggal
+        )}).`
+      );
+      return;
+    }
+
+    const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
+    if (!targetEntity) {
+      alert("Entity tidak ditemukan, silakan login ulang.");
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const now = new Date();
+      const waktuNow = now.toTimeString().slice(0, 8);
+      const userId = String((await getCustomUserId()) || "");
+      const kasbonId = kasbonToReturn.id;
+      const kasbonNo = kasbonToReturn.no_kasbon;
+      const nominalKembali = Number(kasbonToReturn.jumlah_kasbon) || 0;
+
+      // Bersihkan sisa realisasi lama bila pernah ada
+      const { data: oldReal } = await supabase
+        .from("kasbon_realisasi")
+        .select("id")
+        .eq("kasbon_id", kasbonId);
+      const oldIds = (oldReal || []).map((x) => x.id);
+
+      await supabase
+        .from("kasbon_realisasi")
+        .delete()
+        .eq("kasbon_id", kasbonId)
+        .eq("entity_id", targetEntity);
+
+      if (oldIds.length > 0) {
+        await supabase
+          .from("kas_harian")
+          .delete()
+          .eq("sumber_tabel", "kasbon_realisasi_item")
+          .in("sumber_id", oldIds)
+          .eq("entity_id", targetEntity);
+      }
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_header")
+        .eq("sumber_id", kasbonId)
+        .eq("entity_id", targetEntity);
+      await supabase
+        .from("kas_harian")
+        .delete()
+        .eq("sumber_tabel", "kasbon_realisasi_sisa")
+        .eq("sumber_id", kasbonId)
+        .eq("entity_id", targetEntity);
+
+      const ketKembali = catatanKembali.trim()
+        ? `Pengembalian Kasbon ${kasbonNo}: ${catatanKembali.trim()}`
+        : `Pengembalian Kasbon ${kasbonNo}`;
+
+      // Insert kas masuk (DEBET) pada tanggal pengembalian (kas harian tanggal kasbon awal tetap utuh)
+      const { error: khErr } = await supabase.from("kas_harian").insert({
+        tanggal: tanggalKembali,
+        waktu: waktuNow,
+        bukti_transaksi: kasbonNo,
+        keterangan: ketKembali,
+        jenis_transaksi: "debet",
+        nominal: nominalKembali,
+        saldo_awal: 0,
+        saldo_akhir: 0,
+        user_id: userId,
+        sumber_tabel: "kasbon_realisasi_sisa",
+        sumber_id: kasbonId,
+        entity_id: targetEntity,
+        created_at: now.toISOString(),
+        updated_at: now.toISOString(),
+      });
+      if (khErr) throw khErr;
+
+      // Pastikan jurnal pembalik (Dr Kas Shuttle / Cr Cash Advance) terbentuk di tanggal pengembalian
+      try {
+        await supabase.rpc("_rebuild_kas_doc_journal", {
+          p_bukti: kasbonNo,
+          p_tanggal: tanggalKembali,
+          p_entity: targetEntity,
+        });
+      } catch (e) {
+        console.warn("Rebuild jurnal pengembalian kasbon gagal:", e);
+      }
+
+      // Update status kasbon menjadi DIKEMBALIKAN
+      const { error: upErr } = await supabase
+        .from("kasbon")
+        .update({
+          jumlah_realisasi: 0,
+          tanggal_realisasi: tanggalKembali,
+          waktu: waktuNow,
+          status: "DIKEMBALIKAN",
+          updated_at: now.toISOString(),
+        })
+        .eq("id", kasbonId)
+        .eq("entity_id", targetEntity);
+      if (upErr) throw upErr;
+
+      alert(
+        `Pengembalian dana kasbon ${kasbonNo} sebesar ${fmtCurrency(nominalKembali)} berhasil dicatat pada tanggal ${formatTanggal(
+          tanggalKembali
+        )}.`
+      );
+      setShowKembalikan(false);
+      setKasbonToReturn(null);
+      fetchData();
+      window.dispatchEvent(new Event("refresh-kas-harian"));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert("Gagal menyimpan pengembalian kasbon: " + msg);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // ---------- BATAL REALISASI / BATAL PENGEMBALIAN: kembalikan ke BELUM REALISASI ----------
   const handleCancelRealisasi = async (row: KasbonRow) => {
-    if (!confirm("Yakin batal realisasi kasbon " + row.no_kasbon + "? Seluruh catatan realisasi & jurnalnya dihapus, kasbon kembali ke status BELUM REALISASI.")) return;
+    const isDikembalikan = row.status === "DIKEMBALIKAN";
+    const confirmMsg = isDikembalikan
+      ? `Yakin batalkan pengembalian dana kasbon ${row.no_kasbon}? Catatan kas masuk pengembalian & jurnalnya akan dihapus, dan kasbon kembali ke status BELUM REALISASI.`
+      : `Yakin batal realisasi kasbon ${row.no_kasbon}? Seluruh catatan realisasi & jurnalnya dihapus, kasbon kembali ke status BELUM REALISASI.`;
+    if (!confirm(confirmMsg)) return;
 
     try {
       const { data: realisasiRows } = await supabase
@@ -853,12 +1813,16 @@ useEffect(() => {
         .eq("id", row.id)
         .eq("entity_id", selectedEntityId ?? entityCtx?.entity_id);
 
-      alert("Realisasi dibatalkan, kasbon kembali ke BELUM REALISASI.");
+      alert(
+        isDikembalikan
+          ? "Pengembalian dana dibatalkan, kasbon kembali ke BELUM REALISASI."
+          : "Realisasi dibatalkan, kasbon kembali ke BELUM REALISASI."
+      );
       fetchData();
       window.dispatchEvent(new Event("refresh-kas-harian"));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      alert("Gagal batal realisasi: " + msg);
+      alert("Gagal membatalkan: " + msg);
     }
   };
 
@@ -886,6 +1850,19 @@ useEffect(() => {
         return;
       }
 
+      // ESC untuk popup Kasbon Uang Saku / Jadikan Uang Saku
+      if (kusMode) {
+        closeKusModal();
+        return;
+      }
+
+      // ESC untuk popup pengembalian dana
+      if (showKembalikan) {
+        setShowKembalikan(false);
+        setKasbonToReturn(null);
+        return;
+      }
+
       // ESC untuk popup realisasi
       if (showRealisasi) {
         setShowRealisasi(false);
@@ -897,7 +1874,7 @@ useEffect(() => {
 
     window.addEventListener("keydown", handleEsc);
     return () => window.removeEventListener("keydown", handleEsc);
-  }, [showForm, showRealisasi]);
+  }, [showForm, showRealisasi, showKembalikan, kusMode]);
 
   // ---------- render ----------
   return (
@@ -910,6 +1887,13 @@ useEffect(() => {
             className="flex items-center gap-2 bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700"
           >
             <FiPlus /> Tambah
+          </button>
+
+          <button
+            onClick={() => openKusModal("add_kus")}
+            className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+          >
+            <FiPlus /> Kasbon Uang Saku
           </button>
 
           <button
@@ -970,11 +1954,11 @@ useEffect(() => {
       </div>
 
       {/* Table */}
-      <div className="w-full pr-8">
+      <div className="w-full pr-8 overflow-x-auto">
         <table className="w-full table-auto border border-gray-300 text-sm">
           <thead className="bg-gray-400 text-white">
             <tr>
-              <th className="p-2 border text-center w-[40px]">
+              <th className="p-2 border text-center w-[36px]">
                 <input
                   ref={selectAllRef}
                   type="checkbox"
@@ -982,18 +1966,18 @@ useEffect(() => {
                   checked={selected.length === paginatedData.length && paginatedData.length > 0}
                 />
               </th>
-              <th className="p-2 border w-[50px]">Aksi</th>
-              <th className="p-2 border w-[100px]">Tanggal</th>
-              <th className="p-2 border w-[90px]">Tanggal Realisasi</th>
-              <th className="p-2 border w-[70px]">Waktu</th>
-              <th className="p-2 border w-[40px]">No Kasbon</th>
-              <th className="p-2 border w-[500px]">Keterangan</th>
-              <th className="p-2 border text-center w-[100px]">Jumlah Kasbon</th>
-              <th className="p-2 border text-center w-[100px]">Jumlah Realisasi</th>
-              <th className="p-2 border text-center w-[100px]">Sisa</th>
-              <th className="p-2 border w-[70px]">Status</th>
-              <th className="p-2 border w-[30px]">User ID</th>
-              <th className="p-2 border w-[120px]">Updated At</th>
+              <th className="px-1.5 py-2 border text-center w-px whitespace-nowrap">Aksi</th>
+              <th className="px-3 py-2 border text-center min-w-[115px] whitespace-nowrap">Tanggal</th>
+              <th className="px-3 py-2 border text-center min-w-[120px] whitespace-nowrap">Tgl Realisasi</th>
+              <th className="px-2.5 py-2 border text-center min-w-[82px] whitespace-nowrap">Waktu</th>
+              <th className="px-3 py-2 border text-center min-w-[145px] whitespace-nowrap">No Kasbon</th>
+              <th className="p-2 border text-center min-w-[260px]">Keterangan</th>
+              <th className="p-2 border text-center min-w-[115px] whitespace-nowrap">Jumlah Kasbon</th>
+              <th className="p-2 border text-center min-w-[115px] whitespace-nowrap">Jumlah Realisasi</th>
+              <th className="p-2 border text-center min-w-[110px] whitespace-nowrap">Sisa</th>
+              <th className="p-2 border text-center min-w-[120px] whitespace-nowrap">Status</th>
+              <th className="p-2 border text-center w-[65px] whitespace-nowrap">User ID</th>
+              <th className="p-2 border text-center min-w-[135px] whitespace-nowrap">Updated At</th>
             </tr>
           </thead>
           <tbody>
@@ -1011,44 +1995,142 @@ useEffect(() => {
               </tr>
             ) : (
               paginatedData.map((row) => (
-                <tr key={row.id} className="border hover:bg-yellow-300 transition-all duration-150 text-center border">
-                  <td className="p-2 border text-center">
+                <tr key={row.id} className="border hover:bg-yellow-300 transition-all duration-150 text-center">
+                  <td className="px-1.5 py-2 border text-center">
                     <input type="checkbox" checked={selected.includes(row.id)} onChange={() => handleSelect(row.id)} />
                   </td>
-                  <td className="p-2 border text-center">
-                    <div className="flex justify-center gap-1">
-                      {row.status === "SELESAI" ? (
+                  <td className="px-1 py-1 border text-center align-middle whitespace-nowrap">
+                    <div className="inline-flex justify-center items-center gap-[2px]">
+                      {row.status === "JADI UANG SAKU" ? (
                         <>
-                          <button title="Edit Realisasi" onClick={() => openEditRealisasi(row)} className="text-blue-600">
-                            <FiEdit />
+                          {row.no_uang_saku && (
+                            <button
+                              title={`Cetak Uang Saku (${row.no_uang_saku})`}
+                              onClick={() => openPrintSlipUangSaku(row.no_uang_saku!)}
+                              className="p-[2px] text-orange-600 hover:text-orange-800"
+                            >
+                              <FiPrinter size={14} />
+                            </button>
+                          )}
+                          <button
+                            title="Batal Konversi Uang Saku (kembalikan ke BELUM REALISASI)"
+                            onClick={() => handleCancelKonversiUangSaku(row)}
+                            className="p-[2px] text-red-600 hover:text-red-800"
+                          >
+                            <FiRotateCcw size={14} />
                           </button>
-                          <button title="Batal Kasbon (hapus realisasi)" onClick={() => handleCancelRealisasi(row)} className="text-red-600">
-                            <FiRotateCcw />
+                        </>
+                      ) : row.status === "SELESAI" ? (
+                        <>
+                          <button title="Edit Realisasi" onClick={() => openEditRealisasi(row)} className="p-[2px] text-blue-600 hover:text-blue-800">
+                            <FiEdit size={14} />
+                          </button>
+                          <button title="Batal Realisasi (kembalikan ke BELUM REALISASI)" onClick={() => handleCancelRealisasi(row)} className="p-[2px] text-red-600 hover:text-red-800">
+                            <FiRotateCcw size={14} />
+                          </button>
+                        </>
+                      ) : row.status === "DIKEMBALIKAN" ? (
+                        <>
+                          {row.jenis_kasbon === "UANG_SAKU" && (
+                            <button
+                              title={`Cetak Slip Kasbon (${row.no_kasbon})`}
+                              onClick={() => openPrintSlipKasbon(row.no_kasbon)}
+                              className="p-[2px] text-orange-600 hover:text-orange-800"
+                            >
+                              <FiPrinter size={14} />
+                            </button>
+                          )}
+                          <button
+                            title="Batal Pengembalian Dana (kembalikan ke BELUM REALISASI)"
+                            onClick={() => handleCancelRealisasi(row)}
+                            className="p-[2px] text-red-600 hover:text-red-800"
+                          >
+                            <FiRotateCcw size={14} />
+                          </button>
+                        </>
+                      ) : row.jenis_kasbon === "UANG_SAKU" ? (
+                        <>
+                          <button
+                            title="Jadikan Uang Saku Driver"
+                            onClick={() => openKusModal("convert_us", row)}
+                            className="p-[2px] text-indigo-600 hover:text-indigo-800"
+                          >
+                            <FiArrowRightCircle size={14} />
+                          </button>
+                          <button
+                            title={`Cetak Slip Kasbon (${row.no_kasbon})`}
+                            onClick={() => openPrintSlipKasbon(row.no_kasbon)}
+                            className="p-[2px] text-orange-600 hover:text-orange-800"
+                          >
+                            <FiPrinter size={14} />
+                          </button>
+                          <button title="Edit Kasbon Uang Saku" onClick={() => handleEdit(row)} className="p-[2px] text-blue-600 hover:text-blue-800">
+                            <FiEdit size={14} />
+                          </button>
+                          <button
+                            title="Kembalikan Dana (Pengembalian Penuh 100%)"
+                            onClick={() => openKembalikanModal(row)}
+                            className="p-[2px] text-emerald-600 hover:text-emerald-800"
+                          >
+                            <FiCornerUpLeft size={14} />
+                          </button>
+                          <button title="Hapus Kasbon (hanya jika salah input)" onClick={() => handleDeleteSingle(row)} className="p-[2px] text-red-600 hover:text-red-800">
+                            <FiTrash2 size={14} />
                           </button>
                         </>
                       ) : (
                         <>
-                          <button title="Edit" onClick={() => handleEdit(row)} className="text-blue-600">
-                            <FiEdit />
+                          <button title="Edit Kasbon" onClick={() => handleEdit(row)} className="p-[2px] text-blue-600 hover:text-blue-800">
+                            <FiEdit size={14} />
                           </button>
-                          <button title="Hapus" onClick={() => handleDeleteSingle(row)} className="text-red-600">
-                            <FiTrash2 />
+                          <button
+                            title="Kembalikan Dana (Pengembalian Penuh 100%)"
+                            onClick={() => openKembalikanModal(row)}
+                            className="p-[2px] text-emerald-600 hover:text-emerald-800"
+                          >
+                            <FiCornerUpLeft size={14} />
+                          </button>
+                          <button title="Hapus Kasbon (hanya jika salah input)" onClick={() => handleDeleteSingle(row)} className="p-[2px] text-red-600 hover:text-red-800">
+                            <FiTrash2 size={14} />
                           </button>
                         </>
                       )}
                     </div>
                   </td>
-                  <td className="p-2 border text-center">{formatTanggal(row.tanggal)}</td>
-                  <td className="p-2 border text-center">
+                  <td className="px-2.5 py-2 border text-center whitespace-nowrap">{formatTanggal(row.tanggal)}</td>
+                  <td className="px-2.5 py-2 border text-center whitespace-nowrap">
                     {row.tanggal_realisasi ? formatTanggal(row.tanggal_realisasi) : "-"}
                   </td>
-                  <td className="p-2 border text-center">{row.waktu || "-"}</td>
-                  <td className="p-2 border text-center">{row.no_kasbon}</td>
-                  <td className="p-2 border">{row.keterangan}</td>
-                  <td className="p-2 border text-right">{fmtCurrency(row.jumlah_kasbon)}</td>
-                  <td className="p-2 border text-right">{fmtCurrency(row.jumlah_realisasi)}</td>
-                  <td className="p-2 border text-right">{fmtCurrency(row.sisa ?? row.jumlah_kasbon - row.jumlah_realisasi)}</td>
-                  <td className="p-2 border text-center">{row.status}</td>
+                  <td className="px-2 py-2 border text-center whitespace-nowrap">{row.waktu || "-"}</td>
+                  <td className="px-3 py-2 border text-center whitespace-nowrap font-medium">{row.no_kasbon}</td>
+                  <td className="p-2 border text-left">{row.keterangan}</td>
+                  <td className="px-2.5 py-2 border text-right whitespace-nowrap">{fmtCurrency(row.jumlah_kasbon)}</td>
+                  <td className="px-2.5 py-2 border text-right whitespace-nowrap">{fmtCurrency(row.jumlah_realisasi)}</td>
+                  <td className="px-2.5 py-2 border text-right whitespace-nowrap">{fmtCurrency(row.sisa ?? row.jumlah_kasbon - row.jumlah_realisasi)}</td>
+                  <td className="px-2 py-2 border text-center whitespace-nowrap">
+                    {row.status === "JADI UANG SAKU" ? (
+                      <div className="flex flex-col items-center gap-0.5">
+                        <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800">
+                          JADI UANG SAKU
+                        </span>
+                        {row.no_uang_saku && (
+                          <span className="text-[11px] font-semibold text-indigo-700">{row.no_uang_saku}</span>
+                        )}
+                      </div>
+                    ) : row.status === "DIKEMBALIKAN" ? (
+                      <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800">
+                        DIKEMBALIKAN
+                      </span>
+                    ) : row.status === "SELESAI" ? (
+                      <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">
+                        SELESAI
+                      </span>
+                    ) : (
+                      <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800">
+                        {row.status}
+                      </span>
+                    )}
+                  </td>
                   <td className="p-2 border text-center">{row.user_id || "-"}</td>
                   <td className="p-2 border text-center">{row.updated_at ? new Date(row.updated_at).toLocaleString() : "-"}</td>
                 </tr>
@@ -1207,13 +2289,29 @@ useEffect(() => {
                   </div>
                 ))}
               </div>
-              <div className="mt-2">
+              <div className="mt-2 flex items-center gap-2">
                 <button
                   onClick={addRealisasiRow}
-                  className="text-white bg-green-600 px-3 py-1 rounded text-sm"
+                  className="text-white bg-green-600 px-3 py-1 rounded text-sm hover:bg-green-700"
                 >
                   + Tambah Baris
                 </button>
+                {selectedKasbonForRealisasi?.id && selectedKasbonForRealisasi.status !== "SELESAI" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedKasbonForRealisasi as KasbonRow;
+                      const preset = tanggalRealisasi;
+                      setShowRealisasi(false);
+                      setRealisasiRows([]);
+                      setSelectedKasbonForRealisasi(null);
+                      openKembalikanModal(target, preset);
+                    }}
+                    className="flex items-center gap-1 text-emerald-700 bg-emerald-50 border border-emerald-300 px-3 py-1 rounded text-sm hover:bg-emerald-100"
+                  >
+                    <FiCornerUpLeft /> Kembalikan Penuh (Tanpa Belanja)
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1239,6 +2337,418 @@ useEffect(() => {
                 <button onClick={handleSaveRealisasi} disabled={isSaving || !selectedKasbonForRealisasi} className={`bg-blue-600 text-white px-4 py-2 rounded ${isSaving ? "opacity-50 cursor-not-allowed" : ""}`}>Simpan</button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ---------- Popup Kembalikan Dana Penuh ---------- */}
+      {showKembalikan && kasbonToReturn && (
+        <div className="fixed inset-0 z-50 bg-black bg-opacity-50 flex items-start justify-center pt-20 overflow-auto">
+          <div className="bg-white rounded-lg shadow-lg p-6 w-full max-w-lg relative">
+            <button
+              className="absolute top-3 right-3 text-gray-600 hover:text-gray-800"
+              onClick={() => {
+                setShowKembalikan(false);
+                setKasbonToReturn(null);
+              }}
+            >
+              <FiRotateCcw />
+            </button>
+            <h3 className="text-xl font-semibold mb-1 flex items-center gap-2 text-emerald-700">
+              <FiCornerUpLeft /> Kembalikan Dana Kasbon (100%)
+            </h3>
+            <p className="text-xs text-gray-500 mb-4">
+              Gunakan fitur ini bila uang kasbon dikembalikan utuh tanpa realisasi belanja. Saldo Kas Harian pada tanggal kasbon dibuat tetap aman (tidak berubah).
+            </p>
+
+            <div className="bg-gray-50 border rounded p-3 mb-4 text-sm space-y-1">
+              <div className="flex justify-between">
+                <span className="text-gray-600">No. Kasbon:</span>
+                <span className="font-semibold">{kasbonToReturn.no_kasbon}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Tanggal Kasbon Keluar:</span>
+                <span className="font-semibold">{formatTanggal(kasbonToReturn.tanggal)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Nominal Dikembalikan:</span>
+                <span className="font-bold text-emerald-700">{fmtCurrency(kasbonToReturn.jumlah_kasbon)}</span>
+              </div>
+              {kasbonToReturn.keterangan && (
+                <div className="pt-1 border-t text-gray-700">
+                  <span className="text-gray-500">Keterangan Awal: </span>
+                  {kasbonToReturn.keterangan}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block mb-1 font-semibold text-sm">Tanggal Pengembalian Dana</label>
+                <input
+                  type="date"
+                  min={kasbonToReturn.tanggal || undefined}
+                  value={tanggalKembali}
+                  onChange={(e) => setTanggalKembali(e.target.value)}
+                  className="w-full border rounded px-3 py-2"
+                />
+                <p className="text-xs text-gray-500 mt-1">
+                  Kas Harian pada tanggal ini akan bertambah (Debet) sebesar {fmtCurrency(kasbonToReturn.jumlah_kasbon)}.
+                </p>
+              </div>
+
+              <div>
+                <label className="block mb-1 font-semibold text-sm">Catatan Pengembalian (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Batal belanja / dikembalikan utuh ke kasir"
+                  value={catatanKembali}
+                  onChange={(e) => setCatatanKembali(e.target.value)}
+                  className="w-full border rounded px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 mt-5">
+              <button
+                onClick={() => {
+                  setShowKembalikan(false);
+                  setKasbonToReturn(null);
+                }}
+                className="bg-gray-400 hover:bg-gray-500 text-white px-4 py-2 rounded"
+              >
+                Batal
+              </button>
+              <button
+                onClick={handleSaveKembalikan}
+                disabled={isSaving}
+                className={`bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded font-semibold ${
+                  isSaving ? "opacity-50 cursor-not-allowed" : ""
+                }`}
+              >
+                {isSaving ? "Menyimpan..." : "Simpan Pengembalian"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ---------- Popup Kasbon Uang Saku (KUS-) & Jadikan Uang Saku (US...) ---------- */}
+      {kusMode && (
+        <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex justify-center items-start pt-16 overflow-y-auto">
+          <div className="bg-white w-full max-w-3xl rounded-lg shadow-2xl p-6 relative mb-10">
+            <button
+              type="button"
+              className="absolute top-3 right-3 text-gray-500 hover:text-gray-800"
+              onClick={closeKusModal}
+            >
+              <FiX size={22} />
+            </button>
+
+            <h2 className="text-2xl font-semibold mb-2 text-center">
+              {kusMode === "convert_us"
+                ? "Jadikan Uang Saku Driver"
+                : kusMode === "edit_kus"
+                ? "Edit Kasbon Uang Saku Driver"
+                : "Form Kasbon Uang Saku Driver"}
+            </h2>
+
+            {kusMode === "convert_us" && sourceKasbonForUs && (
+              <div className="bg-indigo-50 border border-indigo-200 rounded p-3 mb-4 text-sm">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span>
+                    Asal Kasbon: <b className="text-indigo-800">{sourceKasbonForUs.no_kasbon}</b> ({formatTanggal(sourceKasbonForUs.tanggal)})
+                  </span>
+                  <span>
+                    Pokok Kasbon: <b className="text-indigo-800">{fmtCurrency(sourceKasbonForUs.jumlah_kasbon)}</b>
+                  </span>
+                </div>
+                <p className="text-xs text-indigo-700 mt-1">
+                  Bila jadwal/SJ bergeser, Anda dapat langsung memilih No. Surat Jalan pengganti di bawah tanpa mengeluarkan kas dua kali.
+                </p>
+              </div>
+            )}
+
+            {/* Banner Info Kuning Non-Blocking bila driver masih memegang KUS aktif lain */}
+            {activeDriverKusList.length > 0 && (
+              <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded p-3 mb-4 text-xs space-y-1">
+                <div className="font-bold">
+                  ℹ️ Info: Driver {kusForm.driver} saat ini sedang memegang {activeDriverKusList.length} Kasbon Uang Saku aktif:
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  {activeDriverKusList.map((k) => (
+                    <li key={k.id}>
+                      <b>{k.no_kasbon}</b> — SJ: <b>{k.no_surat_jalan || "-"}</b> (Berangkat:{" "}
+                      {k.tanggal_berangkat ? formatTanggal(k.tanggal_berangkat) : "-"}, Rute: {k.kode_rute || "-"}) —{" "}
+                      <b>{fmtCurrency(k.jumlah_kasbon)}</b>
+                    </li>
+                  ))}
+                </ul>
+                <div className="text-[11px] text-amber-800 pt-0.5">
+                  *Tidak memblokir simpan (tetap bisa disimpan bila memberi bekal 2–3 hari). Namun jika SJ ini adalah pengganti jadwal yang batal/geser, gunakan tombol <b>Jadikan Uang Saku</b> pada kasbon di atas agar tidak keluar uang dobel.
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitKusModal} className="grid grid-cols-2 gap-4 pb-2">
+              {/* Nomor Dokumen */}
+              <div className="col-span-2">
+                <label className="block mb-1 font-semibold">
+                  {kusMode === "convert_us" ? "No Uang Saku Driver (Baru)" : "No Kasbon Uang Saku"}
+                </label>
+                <input
+                  type="text"
+                  value={kusForm.no_dokumen}
+                  readOnly
+                  className="w-full border rounded px-3 py-2 bg-gray-100 cursor-not-allowed font-semibold"
+                />
+              </div>
+
+              {/* Tanggal */}
+              <div>
+                <label className="block mb-1 font-semibold">
+                  {kusMode === "convert_us" ? "Tanggal Uang Saku" : "Tanggal Kasbon"}
+                </label>
+                <input
+                  type="date"
+                  min={kusMode === "convert_us" ? sourceKasbonForUs?.tanggal || undefined : undefined}
+                  value={kusForm.tanggal}
+                  onChange={(e) => setKusForm((prev) => ({ ...prev, tanggal: e.target.value }))}
+                  className="w-full border rounded px-3 py-2"
+                />
+              </div>
+
+              {/* No Surat Jalan (autocomplete persis UangSakuDriver) */}
+              <div className="relative">
+                <label className="block mb-1 font-semibold">No Surat Jalan</label>
+                <input
+                  type="text"
+                  value={sjSearch}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSjSearch(val);
+                    setShowSjDropdown(true);
+                    setSjHighlightIdx(-1);
+                    setKusForm((prev) => ({ ...prev, no_surat_jalan: val }));
+                  }}
+                  onFocus={() => setShowSjDropdown(true)}
+                  onBlur={() => setTimeout(() => setShowSjDropdown(false), 150)}
+                  onKeyDown={(e) => {
+                    const matched = sjList.filter((sj) =>
+                      sj.no_surat_jalan?.toLowerCase().includes(sjSearch.toLowerCase())
+                    );
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSjHighlightIdx((prev) => (prev < matched.length - 1 ? prev + 1 : 0));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSjHighlightIdx((prev) => (prev > 0 ? prev - 1 : matched.length - 1));
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (sjHighlightIdx >= 0 && sjHighlightIdx < matched.length) {
+                        handleSelectSjInKus(matched[sjHighlightIdx]);
+                      }
+                    } else if (e.key === "Escape") {
+                      setShowSjDropdown(false);
+                    }
+                  }}
+                  placeholder="Cari No Surat Jalan aktif..."
+                  className="w-full border rounded px-3 py-2"
+                  autoComplete="off"
+                />
+
+                {showSjDropdown && (
+                  <ul className="absolute z-50 w-full max-h-60 overflow-auto bg-white border rounded mt-1 shadow-lg text-sm">
+                    {sjList
+                      .filter((sj) =>
+                        sj.no_surat_jalan?.toLowerCase().includes(sjSearch.toLowerCase())
+                      )
+                      .map((sj, idx) => (
+                        <li
+                          key={sj.id ?? `${sj.no_surat_jalan}-${idx}`}
+                          onMouseDown={(ev) => {
+                            ev.preventDefault();
+                            handleSelectSjInKus(sj);
+                          }}
+                          className={`px-3 py-2 cursor-pointer ${
+                            sjHighlightIdx === idx ? "bg-blue-100" : "hover:bg-gray-200"
+                          }`}
+                        >
+                          <div className="font-semibold">{sj.no_surat_jalan}</div>
+                          <div className="text-xs text-gray-500">
+                            {sj.driver} • {sj.no_polisi} • {sj.kode_rute}
+                          </div>
+                        </li>
+                      ))}
+                    {sjList.filter((sj) =>
+                      sj.no_surat_jalan?.toLowerCase().includes(sjSearch.toLowerCase())
+                    ).length === 0 && (
+                      <li className="px-3 py-2 text-gray-400">Tidak ditemukan SJ aktif</li>
+                    )}
+                  </ul>
+                )}
+              </div>
+
+              {/* Tanggal Berangkat & Kembali */}
+              <div>
+                <label className="block mb-1 font-semibold">Tanggal Berangkat & Kembali</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={
+                    kusForm.tanggal_berangkat && kusForm.tanggal_kembali
+                      ? `${formatTanggal(kusForm.tanggal_berangkat)} s/d ${formatTanggal(kusForm.tanggal_kembali)}`
+                      : ""
+                  }
+                  className="w-full border rounded px-3 py-2 bg-gray-100"
+                />
+              </div>
+
+              {/* Driver / Crew */}
+              <div>
+                <label className="block mb-1 font-semibold">Driver / Crew</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={kusForm.crew ? `${kusForm.driver} / ${kusForm.crew}` : kusForm.driver}
+                  className="w-full border rounded px-3 py-2 bg-gray-100"
+                  placeholder="Nama Driver / Crew"
+                />
+              </div>
+
+              {/* No Polisi */}
+              <div>
+                <label className="block mb-1 font-semibold">No Polisi</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={kusForm.no_polisi}
+                  className="w-full border rounded px-3 py-2 bg-gray-100"
+                />
+              </div>
+
+              {/* Kode Unit */}
+              <div>
+                <label className="block mb-1 font-semibold">Kode Unit</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={kusForm.kode_unit}
+                  className="w-full border rounded px-3 py-2 bg-gray-100"
+                />
+              </div>
+
+              {/* Kode Rute */}
+              <div className="col-span-2 sm:col-span-1">
+                <label className="block mb-1 font-semibold">Kode Rute</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={kusForm.kode_rute}
+                  className="w-full border rounded px-3 py-2 bg-gray-100"
+                />
+              </div>
+
+              {/* BBM */}
+              <div>
+                <label className="block mb-1 font-semibold">BBM</label>
+                <input
+                  type="text"
+                  value={"Rp " + (kusForm.bbm ? kusForm.bbm.toLocaleString("id-ID") : "0")}
+                  onChange={(e) =>
+                    setKusForm((prev) => ({ ...prev, bbm: extractNumber(e.target.value) }))
+                  }
+                  className="w-full border rounded px-3 py-2 text-left"
+                />
+              </div>
+
+              {/* Uang Makan */}
+              <div>
+                <label className="block mb-1 font-semibold">Uang Makan</label>
+                <input
+                  type="text"
+                  value={"Rp " + (kusForm.uang_makan ? kusForm.uang_makan.toLocaleString("id-ID") : "0")}
+                  onChange={(e) =>
+                    setKusForm((prev) => ({ ...prev, uang_makan: extractNumber(e.target.value) }))
+                  }
+                  className="w-full border rounded px-3 py-2 text-left"
+                />
+              </div>
+
+              {/* Parkir */}
+              <div>
+                <label className="block mb-1 font-semibold">Parkir</label>
+                <input
+                  type="text"
+                  value={"Rp " + (kusForm.parkir ? kusForm.parkir.toLocaleString("id-ID") : "0")}
+                  onChange={(e) =>
+                    setKusForm((prev) => ({ ...prev, parkir: extractNumber(e.target.value) }))
+                  }
+                  className="w-full border rounded px-3 py-2 text-left"
+                />
+              </div>
+
+              {/* Jumlah */}
+              <div className="col-span-2 my-1 font-bold text-center">
+                <label className="block mb-1 font-semibold">Jumlah</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={"Rp " + (kusForm.jumlah ? kusForm.jumlah.toLocaleString("id-ID") : "0")}
+                  className="w-full border rounded px-3 py-2 bg-green-400 text-center font-bold text-xl"
+                />
+                {kusMode === "convert_us" && sourceKasbonForUs && (
+                  <div className="text-xs font-normal mt-1 text-gray-700">
+                    {sourceKasbonForUs.jumlah_kasbon === kusForm.jumlah ? (
+                      <span className="text-emerald-700 font-semibold">
+                        Pas dengan Pokok Kasbon (Net perubahan Kas Harian hari ini: Rp 0)
+                      </span>
+                    ) : sourceKasbonForUs.jumlah_kasbon > kusForm.jumlah ? (
+                      <span className="text-blue-700 font-semibold">
+                        Sisa kembali ke kasir: {fmtCurrency(sourceKasbonForUs.jumlah_kasbon - kusForm.jumlah)} (otomatis masuk Debet Sisa Kasbon)
+                      </span>
+                    ) : (
+                      <span className="text-red-700 font-semibold">
+                        Tambahan kas keluar: {fmtCurrency(kusForm.jumlah - sourceKasbonForUs.jumlah_kasbon)} (uang saku melebihi kasbon awal)
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Kartu Etoll */}
+              <div className="col-span-2">
+                <label className="block mb-1 font-semibold">Kartu Etoll</label>
+                <input
+                  type="text"
+                  value={kusForm.kartu_etoll}
+                  onChange={(e) => setKusForm((prev) => ({ ...prev, kartu_etoll: e.target.value }))}
+                  className="w-full border rounded px-3 py-2"
+                />
+              </div>
+
+              {/* Tombol Aksi */}
+              <div className="col-span-2 flex justify-end gap-3 mt-3">
+                <button
+                  type="button"
+                  onClick={closeKusModal}
+                  className="bg-red-400 text-white px-4 py-2 rounded hover:bg-red-500"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className={`bg-blue-600 text-white px-5 py-2 rounded hover:bg-blue-700 font-semibold ${
+                    isSaving ? "opacity-50 cursor-not-allowed" : ""
+                  }`}
+                >
+                  {isSaving
+                    ? "Menyimpan..."
+                    : kusMode === "convert_us"
+                    ? "Simpan & Jadikan Uang Saku"
+                    : "Simpan"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
