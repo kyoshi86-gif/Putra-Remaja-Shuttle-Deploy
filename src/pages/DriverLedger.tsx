@@ -57,7 +57,6 @@ interface KasRow {
 
 export default function LaporanDriver() {
   const [entityId, setEntityId] = useState<string | null>(null);
-  const [entityTipe, setEntityTipe] = useState<string | null>(null);
   const [entityKodeMap, setEntityKodeMap] = useState<Record<string, string>>({});
 
   const [drivers, setDrivers] = useState<string[]>([]);
@@ -72,8 +71,8 @@ export default function LaporanDriver() {
 
   const [filtered, setFiltered] = useState<LedgerRow[]>([]);
 
-  // Pusat melihat semua entity (outlet ikut tampil); outlet hanya entity-nya.
-  const lihatSemuaEntity = entityTipe === "pusat";
+  // Ledger driver menampilkan SEMUA entity untuk semua login (pusat & outlet):
+  // saldo jaminan/potongan driver adalah satu kesatuan perusahaan, bukan per outlet.
 
   const selectedJenis = jenisList.find((j) => j.id === selectedJenisId);
 
@@ -148,7 +147,6 @@ export default function LaporanDriver() {
       const ctx: EntityContext = await getEntityContext(parsed.entity_id);
 
       setEntityId(ctx.entity_id);
-      setEntityTipe(ctx.tipe);
 
       const { data: ents } = await supabase.from("entities").select("id, kode");
       const map: Record<string, string> = {};
@@ -196,14 +194,11 @@ export default function LaporanDriver() {
       .from("premi_driver_potongan")
       .select("premi_driver:premi_driver_id!inner(driver, entity_id)")
       .eq("jenis_potongan_id", selectedJenisId);
-    if (!lihatSemuaEntity)
-      qPotongan = qPotongan.eq("premi_driver.entity_id", entityId);
 
     let qKas = supabase
       .from("kas_harian")
       .select("driver")
       .eq("kategori", nama);
-    if (!lihatSemuaEntity) qKas = qKas.eq("entity_id", entityId);
 
     const [potongan, kas] = await Promise.all([qPotongan, qKas]);
 
@@ -253,8 +248,6 @@ export default function LaporanDriver() {
       )
       .eq("jenis_potongan_id", selectedJenisId)
       .eq("premi_driver.driver", selectedDriver);
-    if (!lihatSemuaEntity)
-      qDetail = qDetail.eq("premi_driver.entity_id", entityId);
 
     const { data: detail, error: detailError } = await qDetail;
 
@@ -285,7 +278,6 @@ export default function LaporanDriver() {
       .select("bukti_transaksi, entity_id, tanggal, keterangan, nominal, jenis_transaksi")
       .eq("driver", selectedDriver)
       .eq("kategori", selectedJenis.nama);
-    if (!lihatSemuaEntity) qKas = qKas.eq("entity_id", entityId);
 
     const { data: kas, error: kasError } = await qKas.order("tanggal");
 

@@ -21,7 +21,6 @@ interface JaminanRow {
 
 export default function LaporanDriver() {
   const [entityId, setEntityId] = useState<string | null>(null);
-  const [entityTipe, setEntityTipe] = useState<string | null>(null);
   const [entityKodeMap, setEntityKodeMap] = useState<Record<string, string>>({});
 
   const [drivers, setDrivers] = useState<string[]>([]);
@@ -34,8 +33,8 @@ export default function LaporanDriver() {
 
   const [filtered, setFiltered] = useState<JaminanRow[]>([]);
 
-  // Pusat melihat semua entity (outlet ikut tampil); outlet hanya entity-nya.
-  const lihatSemuaEntity = entityTipe === "pusat";
+  // Ledger driver menampilkan SEMUA entity untuk semua login (pusat & outlet):
+  // saldo jaminan/potongan driver adalah satu kesatuan perusahaan, bukan per outlet.
 
   useEffect(() => {
     loadEntity();
@@ -99,7 +98,6 @@ export default function LaporanDriver() {
       const ctx: EntityContext = await getEntityContext(parsed.entity_id);
 
       setEntityId(ctx.entity_id);
-      setEntityTipe(ctx.tipe);
 
       const { data: ents } = await supabase.from("entities").select("id, kode");
       const map: Record<string, string> = {};
@@ -149,7 +147,6 @@ export default function LaporanDriver() {
       .select("id, no_premi_driver, entity_id, no_polisi, kode_rute, potongan_jaminan, tanggal, tanggal_berangkat, tanggal_kembali")
       .ilike("driver", selectedDriver.trim())
       .gt("potongan_jaminan", 0); // 🔥 FILTER DI SINI
-    if (!lihatSemuaEntity) qPremi = qPremi.eq("entity_id", entityId);
 
     const { data: premi, error } = await qPremi.order("tanggal", {
       ascending: true,
@@ -179,7 +176,6 @@ export default function LaporanDriver() {
       .select("tanggal, nominal, bukti_transaksi, entity_id, jenis_transaksi, driver, keterangan, kategori")
       .ilike("driver", selectedDriver.trim())
       .eq("kategori", "Jaminan Driver"); // 🔥 harus sama dengan nama di DB
-    if (!lihatSemuaEntity) qKas = qKas.eq("entity_id", entityId);
 
     const { data: kas } = await qKas;
 
