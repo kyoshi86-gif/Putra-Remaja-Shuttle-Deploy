@@ -14,6 +14,7 @@ interface LedgerRow {
   no_polisi: string;
   kode_rute: string;
   jumlah: number;
+  entity_kode: string;
 
   [key: string]: unknown;
 }
@@ -36,6 +37,7 @@ interface DetailRow {
   jenis_potongan_id: string | null;
   premi_driver?: {
     no_premi_driver: string;
+    entity_id: string;
     no_polisi: string;
     kode_rute: string;
     tanggal: string;
@@ -46,6 +48,7 @@ interface DetailRow {
 
 interface KasRow {
   bukti_transaksi: string;
+  entity_id: string | null;
   tanggal: string;
   keterangan: string;
   nominal: number | null;
@@ -54,6 +57,8 @@ interface KasRow {
 
 export default function LaporanDriver() {
   const [entityId, setEntityId] = useState<string | null>(null);
+  const [entityTipe, setEntityTipe] = useState<string | null>(null);
+  const [entityKodeMap, setEntityKodeMap] = useState<Record<string, string>>({});
 
   const [drivers, setDrivers] = useState<string[]>([]);
   const [driverSearch, setDriverSearch] = useState("");
@@ -66,6 +71,9 @@ export default function LaporanDriver() {
   const [selectedJenisId, setSelectedJenisId] = useState("");
 
   const [filtered, setFiltered] = useState<LedgerRow[]>([]);
+
+  // Pusat melihat semua entity (outlet ikut tampil); outlet hanya entity-nya.
+  const lihatSemuaEntity = entityTipe === "pusat";
 
   const selectedJenis = jenisList.find((j) => j.id === selectedJenisId);
 
@@ -111,6 +119,7 @@ export default function LaporanDriver() {
       columns: [
         { label: "Tanggal", key: "tanggal", type: "date", format: toDate },
         { label: "No Bukti Transaksi", key: "no_premi_driver" },
+        { label: "Entity", key: "entity_kode" },
         { label: "Tanggal Berangkat", key: "tanggal_berangkat", type: "date", format: toDate },
         { label: "Tanggal Kembali", key: "tanggal_kembali", type: "date", format: toDate },
         { label: "No Polisi", key: "no_polisi" },
@@ -139,6 +148,14 @@ export default function LaporanDriver() {
       const ctx: EntityContext = await getEntityContext(parsed.entity_id);
 
       setEntityId(ctx.entity_id);
+      setEntityTipe(ctx.tipe);
+
+      const { data: ents } = await supabase.from("entities").select("id, kode");
+      const map: Record<string, string> = {};
+      (ents || []).forEach((e: { id: string; kode: string }) => {
+        map[e.id] = e.kode;
+      });
+      setEntityKodeMap(map);
     } catch (err) {
       console.error("Gagal membaca custom_user:", err);
     }
@@ -175,25 +192,27 @@ export default function LaporanDriver() {
     const nama = jenisList.find((j) => j.id === selectedJenisId)?.nama;
     if (!nama) return;
 
-    const [potongan, kas] = await Promise.all([
-      supabase
-        .from("premi_driver_potongan")
-        .select("premi_driver:premi_driver_id!inner(driver, entity_id)")
-        .eq("premi_driver.entity_id", entityId)
-        .eq("jenis_potongan_id", selectedJenisId),
-      supabase
-        .from("kas_harian")
-        .select("driver")
-        .eq("entity_id", entityId)
-        .eq("kategori", nama),
-    ]);
+    let qPotongan = supabase
+      .from("premi_driver_potongan")
+      .select("premi_driver:premi_driver_id!inner(driver, entity_id)")
+      .eq("jenis_potongan_id", selectedJenisId);
+    if (!lihatSemuaEntity)
+      qPotongan = qPotongan.eq("premi_driver.entity_id", entityId);
+
+    let qKas = supabase
+      .from("kas_harian")
+      .select("driver")
+      .eq("kategori", nama);
+    if (!lihatSemuaEntity) qKas = qKas.eq("entity_id", entityId);
+
+    const [potongan, kas] = await Promise.all([qPotongan, qKas]);
 
     if (potongan.error) console.error(potongan.error);
     if (kas.error) console.error(kas.error);
 
     const uniqueDrivers = Array.from(
       new Set([
-        ...((potongan.data || []) as DriverRow[]).map((r) =>
+        ...((potongan.data || []) as unknown as DriverRow[]).map((r) =>
           ((r.premi_driver.driver as string) || "").trim()
         ),
         ...((kas.data || []) as { driver: string | null }[]).map(
@@ -222,31 +241,35 @@ export default function LaporanDriver() {
     if (!selectedJenis) return;
 
     // 1) Potongan dari premi (detail per-jenis)
-    const { data: detail, error: detailError } = await supabase
+    let qDetail = supabase
       .from("premi_driver_potongan")
       .select(
         `nominal,
          jenis_potongan_id,
          premi_driver:premi_driver_id!inner(
-           no_premi_driver, no_polisi, kode_rute,
+           no_premi_driver, entity_id, no_polisi, kode_rute,
            tanggal, tanggal_berangkat, tanggal_kembali
          )`
       )
       .eq("jenis_potongan_id", selectedJenisId)
-      .eq("premi_driver.driver", selectedDriver)
-      .eq("premi_driver.entity_id", entityId);
+      .eq("premi_driver.driver", selectedDriver);
+    if (!lihatSemuaEntity)
+      qDetail = qDetail.eq("premi_driver.entity_id", entityId);
+
+    const { data: detail, error: detailError } = await qDetail;
 
     if (detailError) {
       console.error(detailError);
       return;
     }
 
-    const premiRows: LedgerRow[] = ((detail as DetailRow[]) || []).map((d) => {
+    const premiRows: LedgerRow[] = ((detail as unknown as DetailRow[]) || []).map((d) => {
       const p = d.premi_driver;
 
       return {
         no: 0,
         no_premi_driver: p?.no_premi_driver || "",
+        entity_kode: entityKodeMap[p?.entity_id || ""] || "",
         tanggal: p?.tanggal || "",
         tanggal_berangkat: p?.tanggal_berangkat || "",
         tanggal_kembali: p?.tanggal_kembali || "",
@@ -257,13 +280,14 @@ export default function LaporanDriver() {
     });
 
     // 2) Transaksi kas (pelunasan / pemakaian) utk jenis ini
-    const { data: kas, error: kasError } = await supabase
+    let qKas = supabase
       .from("kas_harian")
-      .select("bukti_transaksi, tanggal, keterangan, nominal, jenis_transaksi")
-      .eq("entity_id", entityId)
+      .select("bukti_transaksi, entity_id, tanggal, keterangan, nominal, jenis_transaksi")
       .eq("driver", selectedDriver)
-      .eq("kategori", selectedJenis.nama)
-      .order("tanggal");
+      .eq("kategori", selectedJenis.nama);
+    if (!lihatSemuaEntity) qKas = qKas.eq("entity_id", entityId);
+
+    const { data: kas, error: kasError } = await qKas.order("tanggal");
 
     if (kasError) {
       console.error(kasError);
@@ -273,6 +297,7 @@ export default function LaporanDriver() {
     const kasRows: LedgerRow[] = ((kas as KasRow[]) || []).map((k) => ({
       no: 0,
       no_premi_driver: k.bukti_transaksi || "",
+      entity_kode: entityKodeMap[k.entity_id || ""] || "",
       tanggal: k.tanggal || "",
       tanggal_berangkat: "",
       tanggal_kembali: "",
@@ -406,6 +431,7 @@ export default function LaporanDriver() {
               <th className="border px-2 py-1">No</th>
               <th className="border px-2 py-1">Tanggal</th>
               <th className="border px-2 py-1">No Bukti Transaksi</th>
+              <th className="border px-2 py-1">Entity</th>
               <th className="border px-2 py-1">Tgl Brkt & Kembali</th>
               <th className="border px-2 py-1">Nopol</th>
               <th className="border px-2 py-1">Keterangan</th>
@@ -423,6 +449,7 @@ export default function LaporanDriver() {
                   {formatTanggal(row.tanggal)}
                 </td>
                 <td className="border px-2 py-1">{row.no_premi_driver}</td>
+                <td className="border px-2 py-1 text-center">{row.entity_kode}</td>
                 <td className="border px-2 py-1">
                   {formatTanggal(row.tanggal_berangkat)} - {formatTanggal(row.tanggal_kembali)}
                 </td>
@@ -437,7 +464,7 @@ export default function LaporanDriver() {
 
           <tfoot>
             <tr className="bg-gray-100 font-bold">
-              <td colSpan={6} className="border px-2 py-1 text-right">
+              <td colSpan={7} className="border px-2 py-1 text-right">
                 TOTAL
               </td>
               <td className="border font-bold px-2 py-1 text-right">
