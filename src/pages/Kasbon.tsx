@@ -14,7 +14,8 @@ import {
 } from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
 import { insertWithAutoNomor } from "../lib/dbUtils";
-import { getCustomUserId } from "../lib/authUser";
+import { requireActiveUserId } from "../lib/authUser";
+import { getWIBTimestampFromUTC } from "../utils/time";
 import { toDate } from "./SuratJalan";
 import { getEntityContext, type EntityContext } from "../lib/entityContext";
 import SearchableSelect from "../components/common/SearchableSelect";
@@ -282,8 +283,8 @@ useEffect(() => {
       filename: "Kasbon.xlsx",
       sheetName: "Kasbon",
       columns: [
-        { label: "Tanggal", key: "tanggal", type: "date", format: toDate },
-        { label: "Tanggal Realisasi", key: "tanggal_realisasi", type: "date", format: toDate },
+        { label: "Tanggal", key: "tanggal", type: "date", format: toDate, formatString: "dd/mm/yyyy" },
+        { label: "Tanggal Realisasi", key: "tanggal_realisasi", type: "date", format: toDate, formatString: "dd/mm/yyyy" },
         { label: "Waktu", key: "waktu" },
         { label: "No Kasbon", key: "no_kasbon" },
         { label: "Keterangan", key: "keterangan" },
@@ -291,7 +292,7 @@ useEffect(() => {
         { label: "Jumlah Realisasi", key: "jumlah_realisasi", type: "currency" },
         { label: "Status", key: "status" },
         { label: "User ID", key: "user_id" },
-        { label: "Updated At", key: "updated_at", type: "date", format: toDate }
+        { label: "Updated At", key: "updated_at", type: "date", format: toDate, formatString: "dd/mm/yyyy hh:mm:ss" }
       ]
     });
 
@@ -345,7 +346,8 @@ useEffect(() => {
         return;
       }
 
-      const currentUser = String(await getCustomUserId() || "");
+      const currentUser = requireActiveUserId();
+      if (!currentUser) return;
       const currentEntity = selectedEntityId ?? entityCtx?.entity_id;
 
       if (isEdit && formData.id) {
@@ -733,7 +735,8 @@ useEffect(() => {
 
       const now = new Date();
       const waktuNow = now.toTimeString().slice(0, 8);
-      const userId = await getCustomUserId();
+      const userId = requireActiveUserId();
+      if (!userId) return;
 
       // ambil tanggal realisasi dari state, fallback ke hari ini
       const tanggalHeader: string =
@@ -1193,7 +1196,8 @@ useEffect(() => {
     try {
       const now = new Date();
       const waktuNow = now.toTimeString().slice(0, 8);
-      const currentUser = String((await getCustomUserId()) || "");
+      const currentUser = requireActiveUserId();
+      if (!currentUser) return;
 
       // Kunci keras per No Surat Jalan: pastikan SJ belum dipakai di uang_saku_driver atau KUS aktif lain
       const [{ data: existingUs }, { data: existingKus }] = await Promise.all([
@@ -1663,7 +1667,8 @@ useEffect(() => {
     try {
       const now = new Date();
       const waktuNow = now.toTimeString().slice(0, 8);
-      const userId = String((await getCustomUserId()) || "");
+      const userId = requireActiveUserId();
+      if (!userId) return;
       const kasbonId = kasbonToReturn.id;
       const kasbonNo = kasbonToReturn.no_kasbon;
       const nominalKembali = Number(kasbonToReturn.jumlah_kasbon) || 0;
@@ -2132,7 +2137,9 @@ useEffect(() => {
                     )}
                   </td>
                   <td className="p-2 border text-center">{row.user_id || "-"}</td>
-                  <td className="p-2 border text-center">{row.updated_at ? new Date(row.updated_at).toLocaleString() : "-"}</td>
+                  <td className="p-2 border text-center whitespace-nowrap">
+                    {row.updated_at ? getWIBTimestampFromUTC(row.updated_at) : "-"}
+                  </td>
                 </tr>
               ))
             )}

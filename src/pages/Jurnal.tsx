@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import { fetchUserNameMap, getCustomUserId, resolveUserName } from "../lib/authUser";
+import { fetchUserNameMap, getCustomUserId, requireActiveUserId, resolveUserName } from "../lib/authUser";
 import Pagination from "@/components/common/Pagination";
 import { FiEdit, FiTrash2, FiPlus } from "react-icons/fi";
 import { DateRangePicker } from "react-date-range";
@@ -427,7 +427,8 @@ export default function Jurnal() {
       let journalId = editId; // 🔥 penting
 
       // ================= INSERT / UPDATE =================
-      const userId = getCustomUserId() ?? "admin"; // 🔥 ambil dari custom_user
+      const userId = requireActiveUserId();
+      if (!userId) return;
 
       if (!editId) {
         // ➕ INSERT BARU
@@ -485,24 +486,28 @@ export default function Jurnal() {
       if (err2) throw err2;
 
       // ===== SINKRON BALIK → KAS HARIAN (jurnal = acuan akun) =====
-      // Jika jurnal ini berasal dari transaksi kas harian MANUAL (source_id
-      // = id kas_harian), propagasikan perubahan akun & keterangan baris
+      // Jika jurnal ini berasal dari transaksi kas harian MANUAL (baik legacy source_id
+      // maupun dokumen multi-baris KASDOC), propagasikan perubahan akun & keterangan baris
       // lawan kembali ke kas_harian_detail, supaya edit kas harian berikutnya
       // tidak menimpa akun yang sudah dikoreksi di jurnal.
-      if (editId && editSource.type === "KAS_HARIAN" && editSource.id) {
-        const { data: kh } = await supabase
-          .from("kas_harian")
-          .select("id, entity_id")
-          .eq("id", editSource.id)
-          .maybeSingle();
+      if (editId && editSource.type === "KAS_HARIAN") {
+        let targetEntityForSync: string | null = selectedEntity ?? null;
+        if (editSource.id) {
+          const { data: kh } = await supabase
+            .from("kas_harian")
+            .select("id, entity_id")
+            .eq("id", editSource.id)
+            .maybeSingle();
+          targetEntityForSync = kh?.entity_id ?? null;
+        }
 
-        if (kh?.entity_id) {
+        if (targetEntityForSync) {
           // akun kas default untuk entity ini
           let defKas: string | null = null;
           const { data: kda } = await supabase
             .from("kas_default_akun_entity")
             .select("account_id")
-            .eq("entity_id", kh.entity_id)
+            .eq("entity_id", targetEntityForSync)
             .maybeSingle();
           if (kda?.account_id) {
             defKas = kda.account_id;
@@ -519,35 +524,78 @@ export default function Jurnal() {
           const counterparts = rows.filter((r) => r.account_id && r.account_id !== defKas);
 
           if (counterparts.length) {
-            const { data: existingDets } = await supabase
-              .from("kas_harian_detail")
-              .select("id")
-              .eq("kas_harian_id", editSource.id)
-              .order("created_at", { ascending: true });
-            const ex = existingDets ?? [];
+            if (editSource.id) {
+              const { data: existingDets } = await supabase
+                .from("kas_harian_detail")
+                .select("id")
+                .eq("kas_harian_id", editSource.id)
+                .order("created_at", { ascending: true });
+              const ex = existingDets ?? [];
 
-            for (let i = 0; i < counterparts.length; i++) {
-              const c = counterparts[i];
-              const upd = {
-                keterangan: c.desc?.trim() || null,
-                account_id: c.account_id,
-              };
-              if (i < ex.length) {
-                const { error: uerr } = await supabase
+              for (let i = 0; i < counterparts.length; i++) {
+                const c = counterparts[i];
+                const upd = {
+                  keterangan: c.desc?.trim() || null,
+                  account_id: c.account_id,
+                };
+                if (i < ex.length) {
+                  const { error: uerr } = await supabase
+                    .from("kas_harian_detail")
+                    .update(upd)
+                    .eq("id", ex[i].id);
+                  if (uerr) throw new Error("Gagal sinkron balik ke kas harian: " + uerr.message);
+                } else {
+                  const { error: ierr } = await supabase
+                    .from("kas_harian_detail")
+                    .insert({
+                      kas_harian_id: editSource.id,
+                      ...upd,
+                      nominal: Number(c.debit) || Number(c.credit) || 0,
+                      entity_id: targetEntityForSync,
+                    });
+                  if (ierr) throw new Error("Gagal sinkron balik ke kas harian: " + ierr.message);
+                }
+              }
+            } else if (reference.trim()) {
+              // Mode dokumen multi-baris (KASDOC): cocokkan dengan baris kas_harian_detail pada dokumen yang sama
+              const { data: docKhRows } = await supabase
+                .from("kas_harian")
+                .select("id, urutan, created_at")
+                .eq("bukti_transaksi", reference.trim())
+                .eq("tanggal", tanggal)
+                .eq("entity_id", targetEntityForSync)
+                .order("urutan", { ascending: true })
+                .order("created_at", { ascending: true });
+
+              const khIds = (docKhRows ?? []).map((r) => r.id);
+              if (khIds.length > 0) {
+                const { data: docDets } = await supabase
                   .from("kas_harian_detail")
-                  .update(upd)
-                  .eq("id", ex[i].id);
-                if (uerr) throw new Error("Gagal sinkron balik ke kas harian: " + uerr.message);
-              } else {
-                const { error: ierr } = await supabase
-                  .from("kas_harian_detail")
-                  .insert({
-                    kas_harian_id: editSource.id,
-                    ...upd,
-                    nominal: Number(c.debit) || Number(c.credit) || 0,
-                    entity_id: kh.entity_id,
-                  });
-                if (ierr) throw new Error("Gagal sinkron balik ke kas harian: " + ierr.message);
+                  .select("id, kas_harian_id")
+                  .in("kas_harian_id", khIds);
+
+                const detByKh = new Map<string, string>();
+                (docDets ?? []).forEach((d) => {
+                  if (!detByKh.has(String(d.kas_harian_id))) {
+                    detByKh.set(String(d.kas_harian_id), String(d.id));
+                  }
+                });
+                const orderedDetIds = khIds
+                  .map((kid) => detByKh.get(String(kid)))
+                  .filter((v): v is string => Boolean(v));
+
+                if (orderedDetIds.length === counterparts.length) {
+                  for (let i = 0; i < counterparts.length; i++) {
+                    const c = counterparts[i];
+                    await supabase
+                      .from("kas_harian_detail")
+                      .update({
+                        keterangan: c.desc?.trim() || null,
+                        account_id: c.account_id,
+                      })
+                      .eq("id", orderedDetIds[i]);
+                  }
+                }
               }
             }
           }

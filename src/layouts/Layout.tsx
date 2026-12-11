@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabaseClient";
 import { getUserAccess } from "../lib/access";
 import { getMenus } from "../lib/getMenus";
 import { useAutoLogout } from "../utils/useAutoLogout";
+import { clearCustomUserSession } from "../lib/authUser";
 import bcrypt from "bcryptjs";
 
 export default function Layout() {
@@ -25,7 +26,7 @@ export default function Layout() {
   const isPrintRoute = location.pathname.startsWith("/cetak");
 
   const handleLogout = () => {
-    localStorage.removeItem("custom_user");
+    clearCustomUserSession();
     navigate("/login");
   };
 

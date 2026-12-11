@@ -4,7 +4,7 @@ import { supabase } from "../lib/supabaseClient";
 import { FiEdit, FiTrash2, FiPlus, FiX, FiDownload, FiPrinter } from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
 import { insertWithAutoNomor } from "../lib/dbUtils";
-import { getCustomUserId } from "../lib/authUser";
+import { getCustomUserId, requireActiveUserId } from "../lib/authUser";
 import { getEntityContext, type EntityContext } from "../lib/entityContext";
 import type { Range } from "react-date-range";
 import { DateRangePicker } from "react-date-range";
@@ -1017,6 +1017,8 @@ export default function PremiDriver() {
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isSubmitting) return false; // ⛔ cegah submit ganda
+    const activeUserId = requireActiveUserId(customUser?.id);
+    if (!activeUserId) return false;
     setIsSubmitting(true);
 
     // === Validasi wajib isi ===
@@ -1111,7 +1113,7 @@ export default function PremiDriver() {
     cleanedData.jumlah = premi + bonus + perpal - totalPotongan;
     cleanedData.potongan = totalPotongan;
 
-    cleanedData.user_id = getCustomUserId();
+    cleanedData.user_id = activeUserId;
 
     // === Hapus kolom auto-generated ===
     delete cleanedData.id;
@@ -1268,7 +1270,7 @@ export default function PremiDriver() {
     const transaksi: KasTransaksi[] = [];
     const waktuNow = new Date().toTimeString().slice(0, 8); // hasil: HH:mm:ss lokal
     const keteranganBase = `${formData.driver} ${formData.no_polisi} ${formData.no_surat_jalan}`;
-    const currentUserId = getCustomUserId();
+    const currentUserId = activeUserId;
     let urutan = 1;
 
     if (cleanedData.premi) {
@@ -1479,7 +1481,7 @@ export default function PremiDriver() {
         return;
       }
 
-      const currentUserId = getCustomUserId();
+      const currentUserId = activeUserId;
 
       // 1) Perbarui/hapus baris lama yang cocok — JAGA waktu/urutan (jangan overwrite waktu)
       for (const old of oldKas ?? []) {
@@ -1658,7 +1660,7 @@ export default function PremiDriver() {
             sumber_id: finalId,
             bukti_transaksi: formData.no_premi_driver,
             urutan: curUrutan,
-            user_id: await getCustomUserId(),
+            user_id: activeUserId,
             updated_at: createdAtForRow,
             created_at: createdAtForRow,
             entity_id: targetEntity,
@@ -1727,7 +1729,7 @@ export default function PremiDriver() {
             sumber_id: finalId,
             bukti_transaksi: formData.no_premi_driver,
             urutan: urutanPointer,
-            user_id: await getCustomUserId(),
+            user_id: activeUserId,
             updated_at: createdAtForRow,
             created_at: createdAtForRow,
             entity_id: targetEntity,

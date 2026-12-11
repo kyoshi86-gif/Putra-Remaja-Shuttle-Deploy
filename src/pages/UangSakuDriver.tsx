@@ -3,7 +3,7 @@ import { supabase } from "../lib/supabaseClient";
 import {FiEdit, FiTrash2, FiPlus, FiX, FiDownload, FiPrinter} from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
 import { insertWithAutoNomor } from "../lib/dbUtils";
-import { getCustomUserId } from "../lib/authUser";
+import { getCustomUserId, requireActiveUserId } from "../lib/authUser";
 import { toDate } from "./SuratJalan";
 import { getEntityContext, type EntityContext } from "../lib/entityContext";
 import type { Range } from "react-date-range";
@@ -633,6 +633,9 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
       : entityCtx?.entity_id;
 
   try {
+    const activeUserId = requireActiveUserId(customUser?.id);
+    if (!activeUserId) return false;
+
     // --- Validasi wajib ---
     const wajibIsi = [
       { field: "no_surat_jalan", label: "No Surat Jalan" },
@@ -701,7 +704,7 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
 
           const saldoAwalLama = Number(kasLama?.saldo_awal ?? 0);
           const saldoAkhirBaru = saldoAwalLama - nominalBaru;
-          const currentUserId = getCustomUserId() ?? "";
+          const currentUserId = activeUserId;
           const keberangkatan = toWIBDateString(new Date(formData.tanggal_berangkat), "display");
           const rute = formData.kode_rute ?? "";
 
@@ -802,7 +805,7 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
         const saldoAwal = Number(lastRow?.saldo_akhir ?? 0);
         const nominal = Number(cleanedData.jumlah ?? 0);
         const saldoAkhir = saldoAwal - nominal;
-        const currentUserId = getCustomUserId();
+        const currentUserId = activeUserId;
 
         // ✅ rakit keterangan dengan format sama seperti update
         const keberangkatan = toWIBDateString(new Date(formData.tanggal_berangkat), "display"); 

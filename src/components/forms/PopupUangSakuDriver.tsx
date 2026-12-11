@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabaseClient";
+import { requireActiveUserId } from "../../lib/authUser";
 import { FiX } from "react-icons/fi";
 
 
@@ -116,6 +117,9 @@ const PopupUangSakuDriver = ({
       return false;
     }
 
+    const activeUserId = requireActiveUserId(formData.user_id);
+    if (!activeUserId) return false;
+
     try {
       const { error } = await supabase
         .from("uang_saku_driver")
@@ -148,7 +152,7 @@ const PopupUangSakuDriver = ({
           jenis_transaksi: formData.jenis_transaksi,
           sumber_id: formData.sumber_id,
           sumber_tabel: "uang_saku_driver",
-          user_id: formData.user_id,
+          user_id: activeUserId,
           keterangan: formData.keterangan,
         })
         .eq("id", formData.id);

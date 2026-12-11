@@ -2,7 +2,7 @@ import { useRef, useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { FiEdit, FiTrash2, FiPlus, FiX, FiDownload, FiPrinter } from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
-import { getCustomUserId } from "../lib/authUser";
+import { requireActiveUserId } from "../lib/authUser";
 import { insertWithAutoNomor } from "../lib/dbUtils";
 import { hasAccess } from "../lib/hasAccess";
 import { getWIBTimestampFromUTC } from "../utils/time";
@@ -751,9 +751,9 @@ const handleSelectKodeRute = (item: Rute) => {
   // --- Submit ---
   const handleSubmit = async () => {
     if (isSubmitting) return false; // ⛔ cegah submit ganda
+    const userId = requireActiveUserId();
+    if (!userId) return false;
     setIsSubmitting(true);
-
-    const userId = await getCustomUserId();
 
     try {
       // --- Validasi wajib ---

@@ -17,7 +17,7 @@ import type { KasRow } from "../utils/types";
 import type { UangSakuFormData }  from "../components/forms/PopupUangSakuDriver";
 import type { Range } from "react-date-range";
 import PopupUangSakuDriver from "../components/forms/PopupUangSakuDriver";
-import { getCustomUserId } from "../lib/authUser";
+import { requireActiveUserId } from "../lib/authUser";
 import { getEntityContext, type EntityContext } from "../lib/entityContext";
 import { hasAccess } from "../lib/hasAccess";
 
@@ -75,6 +75,15 @@ export default function KasHarian() {
   const [loading, setLoading] = useState(false);
   const [saldoAwalHistori, setSaldoAwalHistori] = useState(0);
   const editOriginalTanggalRef = useRef<string | null>(null);
+  /** id baris dokumen yang sedang diedit — agar edit memperbarui baris yang ada, bukan menduplikasi.
+   *  CATATAN: kas_harian.id adalah UUID (string), bukan angka. */
+  const editDocRowIds = useRef<string[]>([]);
+  const editOriginalRowRef = useRef<{
+    tanggal: string | null;
+    bukti_transaksi: string | null;
+    nominal: number;
+    jenis_transaksi: string | null;
+  } | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   // Untuk Pop Up UangSakuDriver
   const [formSource, setFormSource] = useState<"kas_harian" | "uang_saku_driver">("kas_harian"); //edit tr uangsakudriver
@@ -181,6 +190,17 @@ export default function KasHarian() {
   // ===============================
 // 🔁 HITUNG ULANG SALDO BERJALAN
 // ===============================
+/** Urutkan baris dalam satu dokumen (No Bukti).
+ *  Baris lama sering punya `urutan` NULL → fallback ke waktu lalu created_at. */
+function sortBarisDokumen(
+  a: { urutan?: unknown; waktu?: string | null; created_at?: string | null },
+  b: { urutan?: unknown; waktu?: string | null; created_at?: string | null }
+): number {
+  const keyA = `${String(Number(a.urutan ?? 0)).padStart(6, "0")}|${a.waktu ?? ""}|${a.created_at ?? ""}`;
+  const keyB = `${String(Number(b.urutan ?? 0)).padStart(6, "0")}|${b.waktu ?? ""}|${b.created_at ?? ""}`;
+  return keyA.localeCompare(keyB);
+}
+
 function injectSaldoKeData(
   rows: KasRow[],
   saldoAwal: number
@@ -379,11 +399,15 @@ useEffect(() => {
     const saldoAwal = await fetchSaldoAwalHistori(startStr);
     setSaldoAwalHistori(saldoAwal);
 
-    // 1️⃣ Urutkan data (tanpa hitung saldo)
+    // 1️⃣ Urutkan data (tanpa hitung saldo) — jaga urutan baris dalam No Bukti yang sama
     const sorted = [...data].sort((a, b) => {
       const tA = new Date(`${a.tanggal} ${a.waktu ?? "00:00:00"}`).getTime();
       const tB = new Date(`${b.tanggal} ${b.waktu ?? "00:00:00"}`).getTime();
-      return tA - tB;
+      if (tA !== tB) return tA - tB;
+      const uA = Number(a.urutan ?? 0);
+      const uB = Number(b.urutan ?? 0);
+      if (uA !== uB) return uA - uB;
+      return String(a.created_at ?? "").localeCompare(String(b.created_at ?? ""));
     });
 
     // 2️⃣ Filter rentang tanggal
@@ -454,6 +478,7 @@ useEffect(() => {
     keterangan: string;
     nominal: number;
     account_id: string;
+    urutan?: number;
   }
   const [manualLines, setManualLines] = useState<ManualLine[]>([]);
   const [coaList, setCoaList] = useState<Array<{ id: string; code: string; name: string }>>([]);
@@ -528,6 +553,20 @@ useEffect(() => {
   const totalPages = 1; // karena semua data ditampilkan pada 1 halaman
   const paginatedData = dataWithSaldo;
 
+  /** id baris pertama (urutan terkecil) per dokumen = satu-satunya tempat tombol Edit/Hapus.
+   *  Satu bukti transaksi = satu dokumen, walau isinya banyak baris.
+   *  Catatan: kas_harian.id = UUID string; baris lama sering `urutan` NULL → fallback waktu/created_at. */
+  const docLeadIds = useMemo(() => {
+    const lead = new Map<string, { id: string; sortKey: string }>();
+    for (const r of dataWithSaldo) {
+      const key = `${r.bukti_transaksi ?? ""}|${String(r.tanggal ?? "").slice(0, 10)}`;
+      const sortKey = `${String(Number(r.urutan ?? 0)).padStart(6, "0")}|${r.waktu ?? ""}|${r.created_at ?? ""}`;
+      const cur = lead.get(key);
+      if (!cur || sortKey < cur.sortKey) lead.set(key, { id: String(r.id), sortKey });
+    }
+    return new Set<string>(Array.from(lead.values()).map((v) => v.id));
+  }, [dataWithSaldo]);
+
   // Popup Cash Opname
   const [showCashOpname, setShowCashOpname] = useState(false);
 
@@ -583,6 +622,21 @@ useEffect(() => {
     prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
   );
 
+  // Bersihkan jurnal legacy per-id (untuk baris lama yang dulu memakai skip_journal = true)
+  const cleanupLegacySourceJournals = async (kasIds: string[]) => {
+    if (kasIds.length === 0) return;
+    const { data: oldJ } = await supabase
+      .from("journals")
+      .select("id")
+      .eq("source_type", "KAS_HARIAN")
+      .in("source_id", kasIds);
+    const oldIds = (oldJ ?? []).map((j) => j.id);
+    if (oldIds.length > 0) {
+      await supabase.from("journal_details").delete().in("journal_id", oldIds);
+      await supabase.from("journals").delete().in("id", oldIds);
+    }
+  };
+
   // Delete selected
   const handleDeleteSelected = async () => {
     if (!canBulkDeleteKas) {
@@ -597,10 +651,6 @@ useEffect(() => {
 
       if (!confirm(`Yakin ingin hapus ${selected.length} data terpilih?`)) return;
 
-      // Kalau selected = array objek KasRow
-      // const kasIds = selected.map((row) => row.id);
-
-      // Kalau selected = array string id
       const kasIds = selected;
 
       const { error } = await supabase
@@ -611,6 +661,7 @@ useEffect(() => {
       if (error) {
         alert("❌ Gagal hapus kas_harian: " + error.message);
       } else {
+        await cleanupLegacySourceJournals(kasIds.map(String));
         alert("✅ Data terpilih berhasil dihapus.");
         setSelected([]);
         fetchData();
@@ -1027,13 +1078,24 @@ useEffect(() => {
       // terhitung dalam saldo di atas, agar nominal TIDAK dihitung ganda
       // (mis. kas keluar yang hanya diedit keterangannya tidak jadi minus).
       if (formMode === "edit" && formData.id) {
-        const orig = editOriginalTanggalRef.current;
+        const origSnap = editOriginalRowRef.current;
+        const orig = origSnap?.tanggal ?? editOriginalTanggalRef.current;
         const inWindow =
           !orig || String(orig).slice(0, 10) <= String(formData.tanggal).slice(0, 10);
         if (inWindow) {
-          const oldNom = Number(formData.nominal) || 0;
-          const oldIsDebet = formData.jenis_transaksi === "debet";
-          saldoAwal = oldIsDebet ? saldoAwal - oldNom : saldoAwal + oldNom;
+          // Satu dokumen bisa berisi banyak baris → kembalikan TOTAL seluruh baris dokumen,
+          // bukan hanya baris yang diklik.
+          const docRowsOld = data.filter(
+            (r) =>
+              r.bukti_transaksi === origSnap?.bukti_transaksi &&
+              String(r.tanggal).slice(0, 10) === String(origSnap?.tanggal).slice(0, 10)
+          );
+          const totalOld =
+            docRowsOld.length > 0
+              ? docRowsOld.reduce((s, r) => s + Math.abs(Number(r.nominal) || 0), 0)
+              : Math.abs(origSnap ? origSnap.nominal : Number(formData.nominal) || 0);
+          const oldIsDebet = (origSnap?.jenis_transaksi ?? formData.jenis_transaksi) === "debet";
+          saldoAwal = oldIsDebet ? saldoAwal - totalOld : saldoAwal + totalOld;
         }
       }
 
@@ -1062,43 +1124,25 @@ useEffect(() => {
         user_id: string | null;
         sumber_tabel: string | null;
         sumber_id: number | null;
+        urutan?: number;
+        created_at?: string;
         updated_at: string;
-        entity_id?: string | null; // ✅ tambahkan
+        entity_id?: string | null;
         driver?: string | null;
         kategori?: string | null;
         skip_journal?: boolean;
       }
 
-      // 5️⃣ Susun payload
-      const payload: KasHarianPayload = {
-        tanggal: normalizeDate(formData.tanggal),
-        waktu: formData.waktu ?? "00:00:00",
-        bukti_transaksi: formData.bukti_transaksi?.trim() || "",
-        // Untuk transaksi tanpa sumber, field Keterangan header tidak dirender —
-        // keterangan sudah diisi per baris di bagian "Akun Lawan".
-        // Header tetap diisi ringkasan baris supaya kolom Keterangan di tabel tidak kosong.
-        keterangan: isManual
-          ? manualLines
-              .filter((l) => Number(l.nominal) > 0)
-              .map((l) => l.keterangan.trim())
-              .filter(Boolean)
-              .join("; ")
-          : formData.keterangan || "",
-        jenis_transaksi: isDebet ? "debet" : "kredit",
-        nominal,
-        saldo_awal: saldoAwal,
-        saldo_akhir: saldoAkhir,
-        user_id: getCustomUserId(),
-        sumber_tabel: formData.sumber_tabel ?? null,
-        sumber_id: formData.sumber_id ? Number(formData.sumber_id) : null,
-        updated_at: new Date().toISOString(),
-        entity_id: targetEntity ?? null,
-        driver: formData.driver || null,
-        kategori: formData.kategori || null,
-        skip_journal: isManual ? true : undefined,
-      };
+      const activeUserId = requireActiveUserId(customUser?.id);
+      if (!activeUserId) return;
 
-      // 6️⃣ Tentukan prefix
+      const payloadTanggal = normalizeDate(formData.tanggal);
+      const payloadWaktu = formData.waktu ?? "00:00:00";
+      const nonEmptyLines = isManual
+        ? manualLines.filter((l) => Number(l.nominal) > 0 && l.account_id)
+        : [];
+
+      // 5️⃣ Tentukan prefix No Bukti
       let outletPrefix = isDebet ? "BM-" : "BK-";
       if (entityCtx?.tipe === "outlet") {
         outletPrefix = `${entityCtx.kode}-${outletPrefix}`;
@@ -1110,135 +1154,285 @@ useEffect(() => {
         }
       }
 
-      // 7️⃣ Insert atau Update
-      let buktiNomor = payload.bukti_transaksi;
+      // 6️⃣ Insert atau Update
+      let buktiNomor = formData.bukti_transaksi?.trim() || "";
 
-      // Pembantu: posting detail + jurnal untuk kas tanpa sumber (manual)
-      const postManualJournal = async (headerId: string) => {
-        const rows = manualLines
-          .filter((l) => Number(l.nominal) > 0 && l.account_id)
-          .map((l) => ({
-            kas_harian_id: headerId,
-            keterangan: l.keterangan || null,
-            nominal: Number(l.nominal),
-            account_id: l.account_id,
+      if (formMode !== "edit") {
+        if (isManual) {
+          // === MODE MANUAL (Kas Masuk / Kas Keluar tanpa kategori):
+          //     Simpan TERPISAH per baris transaksi di kas_harian (1 baris per item),
+          //     dengan No Bukti dokumen yang sama dan 1 jurnal dokumen terpadu. ===
+          if (!buktiNomor) {
+            const genRes = await insertWithAutoNomor({
+              table: "kas_harian",
+              prefix: outletPrefix,
+              data: {},
+              nomorField: "bukti_transaksi",
+              tanggal: payloadTanggal,
+              previewOnly: true,
+            });
+            if (!genRes.success || !genRes.nomor) {
+              throw new Error(genRes.error || "Gagal membuat No Bukti otomatis");
+            }
+            buktiNomor = genRes.nomor;
+          } else {
+            buktiNomor = `${outletPrefix}${buktiNomor}`;
+          }
+
+          const baseMs = Date.now();
+          let runningSaldo = saldoAwal;
+          const kasRowsToInsert: KasHarianPayload[] = nonEmptyLines.map((line, idx) => {
+            const lineNom = Number(line.nominal) || 0;
+            const rowSaldoAwal = runningSaldo;
+            runningSaldo = isDebet ? runningSaldo + lineNom : runningSaldo - lineNom;
+            const rowIso = new Date(baseMs + idx).toISOString();
+            return {
+              tanggal: payloadTanggal,
+              waktu: payloadWaktu,
+              bukti_transaksi: buktiNomor,
+              keterangan: line.keterangan.trim(),
+              jenis_transaksi: isDebet ? "debet" : "kredit",
+              nominal: lineNom,
+              saldo_awal: rowSaldoAwal,
+              saldo_akhir: runningSaldo,
+              user_id: activeUserId,
+              sumber_tabel: null,
+              sumber_id: null,
+              urutan: idx + 1,
+              created_at: rowIso,
+              updated_at: rowIso,
+              entity_id: targetEntity ?? null,
+              driver: null,
+              kategori: null,
+              skip_journal: false,
+            };
+          });
+
+          const { data: insertedRows, error: insErr } = await supabase
+            .from("kas_harian")
+            .insert(kasRowsToInsert)
+            .select("id, urutan");
+          if (insErr) throw insErr;
+
+          const sortedInserted = [...(insertedRows ?? [])].sort(
+            (a, b) => Number(a.urutan ?? 0) - Number(b.urutan ?? 0)
+          );
+
+          const detailPayloads = sortedInserted.map((ins, idx) => ({
+            kas_harian_id: ins.id,
+            keterangan: nonEmptyLines[idx].keterangan.trim() || null,
+            nominal: Number(nonEmptyLines[idx].nominal),
+            account_id: nonEmptyLines[idx].account_id,
             entity_id: targetEntity ?? null,
           }));
-        if (rows.length === 0) return;
-        const { error: detErr } = await supabase
-          .from("kas_harian_detail")
-          .insert(rows);
-        if (detErr) throw detErr;
-        const { error: rpcErr } = await supabase.rpc(
-          "post_kas_harian_manual_journal",
-          { p_kas_id: headerId }
-        );
-        if (rpcErr) throw new Error("Gagal posting jurnal: " + rpcErr.message);
-      };
 
-      if (!buktiNomor && formMode !== "edit") {
-      // AUTO NOMOR (SUDAH INSERT)
-      const result = await insertWithAutoNomor({
-        table: "kas_harian",
-        prefix: outletPrefix,
-        data: payload as unknown as Record<string, unknown>,
-        nomorField: "bukti_transaksi",
-        tanggal: normalizeDate(formData.tanggal),
-      });
-
-      if (!result.success) throw new Error(result.error);
-
-      if (isManual && result.id) {
-        await postManualJournal(result.id);
-      }
-
-      alert(`✅ Data berhasil disimpan\nNo Bukti: ${result.nomor}`);
-
-    } else {
-      // MANUAL NOMOR
-      if (buktiNomor && formMode !== "edit") {
-        buktiNomor = `${outletPrefix}${buktiNomor}`;
-        payload.bukti_transaksi = buktiNomor;
-
-        const insertRes = await supabase
-          .from("kas_harian")
-          .insert(payload)
-          .select("id")
-          .single();
-
-        const { error: insertError, data: insertedRow } = insertRes;
-
-        if (insertError) throw insertError;
-
-        if (isManual && insertedRow?.id) {
-          await postManualJournal(insertedRow.id);
-        }
-
-        alert(`✅ Data berhasil disimpan\nNo Bukti: ${buktiNomor}`);
-      }
-
-        if (formMode === "edit" && formData.id) {
-          // pastikan entity_id selalu terisi
-          payload.entity_id = targetEntity;
-
-          const { error } = await supabase
-            .from("kas_harian")
-            .update(payload)
-            .eq("id", formData.id)
-            .eq("entity_id", targetEntity); // ✅ filter entity juga
-
-          if (error) throw error;
-
-          // Untuk transaksi tanpa kategori (manual): perbarui baris akun
-          // lawan & jurnal agar mengikuti perubahan terbaru.
-          if (isManual) {
-            await supabase
+          if (detailPayloads.length > 0) {
+            const { error: detErr } = await supabase
               .from("kas_harian_detail")
-              .delete()
-              .eq("kas_harian_id", formData.id);
+              .insert(detailPayloads);
+            if (detErr) throw detErr;
+          }
 
-            const { data: oldJ } = await supabase
-              .from("journals")
-              .select("id")
-              .eq("source_id", String(formData.id));
-            const oldIds = oldJ?.map((j) => j.id) ?? [];
-            if (oldIds.length) {
-              await supabase
-                .from("journal_details")
-                .delete()
-                .in("journal_id", oldIds);
-              await supabase
-                .from("journals")
-                .delete()
-                .in("id", oldIds);
-            }
+          const { error: rpcErr } = await supabase.rpc("_rebuild_kas_doc_journal", {
+            p_bukti: buktiNomor,
+            p_tanggal: payloadTanggal,
+            p_entity: targetEntity ?? null,
+          });
+          if (rpcErr) throw new Error("Gagal posting jurnal: " + rpcErr.message);
 
-            const rows = manualLines
-              .filter((l) => Number(l.nominal) > 0 && l.account_id)
-              .map((l) => ({
-                kas_harian_id: formData.id,
-                keterangan: l.keterangan || null,
-                nominal: Number(l.nominal),
-                account_id: l.account_id,
+          alert(`✅ Data berhasil disimpan\nNo Bukti: ${buktiNomor}`);
+        } else {
+          // === MODE KATEGORI (Khusus Jaminan & Piutang Driver): 1 baris ===
+          const payload: KasHarianPayload = {
+            tanggal: payloadTanggal,
+            waktu: payloadWaktu,
+            bukti_transaksi: buktiNomor,
+            keterangan: formData.keterangan || "",
+            jenis_transaksi: isDebet ? "debet" : "kredit",
+            nominal,
+            saldo_awal: saldoAwal,
+            saldo_akhir: saldoAkhir,
+            user_id: activeUserId,
+            sumber_tabel: formData.sumber_tabel ?? null,
+            sumber_id: formData.sumber_id ? Number(formData.sumber_id) : null,
+            updated_at: new Date().toISOString(),
+            entity_id: targetEntity ?? null,
+            driver: formData.driver || null,
+            kategori: formData.kategori || null,
+            skip_journal: false,
+          };
+
+          if (!buktiNomor) {
+            const result = await insertWithAutoNomor({
+              table: "kas_harian",
+              prefix: outletPrefix,
+              data: payload as unknown as Record<string, unknown>,
+              nomorField: "bukti_transaksi",
+              tanggal: payloadTanggal,
+            });
+            if (!result.success) throw new Error(result.error);
+            alert(`✅ Data berhasil disimpan\nNo Bukti: ${result.nomor}`);
+          } else {
+            buktiNomor = `${outletPrefix}${buktiNomor}`;
+            payload.bukti_transaksi = buktiNomor;
+            const { error: insertError } = await supabase.from("kas_harian").insert(payload);
+            if (insertError) throw insertError;
+            alert(`✅ Data berhasil disimpan\nNo Bukti: ${buktiNomor}`);
+          }
+        }
+      } else if (formMode === "edit" && formData.id) {
+        const origSnap = editOriginalRowRef.current;
+        // bersihkan jurnal per-baris untuk SEMUA baris dokumen (bukan hanya yang diklik)
+        const idsToCleanup =
+          editDocRowIds.current.length > 0
+            ? editDocRowIds.current
+            : [String(formData.id)];
+        await cleanupLegacySourceJournals(idsToCleanup);
+
+        if (isManual) {
+          // Dokumen = seluruh baris dengan No Bukti yang sama pada tanggal & entity sama.
+          const docRows = data
+            .filter(
+              (r) =>
+                r.bukti_transaksi === origSnap?.bukti_transaksi &&
+                String(r.tanggal).slice(0, 10) === String(origSnap?.tanggal).slice(0, 10)
+            )
+            .sort(sortBarisDokumen);
+
+          if (docRows.length === 0) docRows.push(...data.filter((r) => r.id === formData.id));
+
+          const nowIso = new Date().toISOString();
+          let runningSaldo = saldoAwal;
+          const updatedIds: string[] = [];
+
+          for (let i = 0; i < nonEmptyLines.length; i++) {
+            const line = nonEmptyLines[i];
+            const lineNom = Number(line.nominal) || 0;
+            const rowSaldoAwal = runningSaldo;
+            runningSaldo = isDebet ? runningSaldo + lineNom : runningSaldo - lineNom;
+
+            const targetRow = docRows[i];
+
+            const linePayload: KasHarianPayload = {
+              tanggal: payloadTanggal,
+              waktu: payloadWaktu,
+              bukti_transaksi: buktiNomor,
+              keterangan: line.keterangan.trim(),
+              jenis_transaksi: isDebet ? "debet" : "kredit",
+              nominal: lineNom,
+              saldo_awal: rowSaldoAwal,
+              saldo_akhir: runningSaldo,
+              user_id: activeUserId,
+              sumber_tabel: null,
+              sumber_id: null,
+              urutan: i + 1,
+              updated_at: nowIso,
+              entity_id: targetEntity ?? null,
+              driver: null,
+              kategori: null,
+              skip_journal: false,
+            };
+
+            if (targetRow) {
+              // baris dokumen sudah ada → perbarui (jangan insert baru, jangan duplikat)
+              const { error: upLineErr } = await supabase
+                .from("kas_harian")
+                .update(linePayload)
+                .eq("id", targetRow.id)
+                .eq("entity_id", targetEntity);
+              if (upLineErr) throw upLineErr;
+
+              await supabase.from("kas_harian_detail").delete().eq("kas_harian_id", targetRow.id);
+              const { error: detErr } = await supabase.from("kas_harian_detail").insert({
+                kas_harian_id: targetRow.id,
+                keterangan: line.keterangan.trim() || null,
+                nominal: lineNom,
+                account_id: line.account_id,
                 entity_id: targetEntity ?? null,
-              }));
-
-            if (rows.length) {
-              const { error: detErr } = await supabase
-                .from("kas_harian_detail")
-                .insert(rows);
+              });
               if (detErr) throw detErr;
-
-              const { error: rpcErr } = await supabase.rpc(
-                "post_kas_harian_manual_journal",
-                { p_kas_id: formData.id }
-              );
-              if (rpcErr) throw new Error("Gagal posting jurnal: " + rpcErr.message);
+              updatedIds.push(String(targetRow.id));
+            } else {
+              // baris baru (dokumen bertambah) → insert dengan urutan lanjut
+              const { data: insRow, error: insErr } = await supabase
+                .from("kas_harian")
+                .insert({ ...linePayload, created_at: nowIso })
+                .select("id")
+                .single();
+              if (insErr) throw insErr;
+              if (insRow?.id) {
+                const { error: detErr } = await supabase.from("kas_harian_detail").insert({
+                  kas_harian_id: insRow.id,
+                  keterangan: line.keterangan.trim() || null,
+                  nominal: lineNom,
+                  account_id: line.account_id,
+                  entity_id: targetEntity ?? null,
+                });
+                if (detErr) throw detErr;
+                updatedIds.push(String(insRow.id));
+              }
             }
           }
 
-          alert("✅ Transaksi berhasil diupdate.");
+          // baris dokumen yang tidak lagi punya pasangan (dihapus user) → hapus
+          const staleRows = docRows.filter((r) => !updatedIds.includes(String(r.id)));
+          if (staleRows.length > 0) {
+            const staleIds = staleRows.map((r) => r.id);
+            await supabase.from("kas_harian_detail").delete().in("kas_harian_id", staleIds);
+            const { error: delErr } = await supabase.from("kas_harian").delete().in("id", staleIds);
+            if (delErr) throw delErr;
+          }
+
+          editDocRowIds.current = updatedIds;
+
+          if (
+            origSnap?.tanggal &&
+            (origSnap.tanggal !== payloadTanggal ||
+              (origSnap.bukti_transaksi ?? "") !== buktiNomor)
+          ) {
+            await supabase.rpc("_rebuild_kas_doc_journal", {
+              p_bukti: origSnap.bukti_transaksi ?? "",
+              p_tanggal: origSnap.tanggal,
+              p_entity: targetEntity ?? null,
+            });
+          }
+
+          const { error: rpcErr } = await supabase.rpc("_rebuild_kas_doc_journal", {
+            p_bukti: buktiNomor,
+            p_tanggal: payloadTanggal,
+            p_entity: targetEntity ?? null,
+          });
+          if (rpcErr) throw new Error("Gagal posting jurnal: " + rpcErr.message);
+        } else {
+          await supabase.from("kas_harian_detail").delete().eq("kas_harian_id", formData.id);
+          const updatePayload: KasHarianPayload = {
+            tanggal: payloadTanggal,
+            waktu: payloadWaktu,
+            bukti_transaksi: buktiNomor,
+            keterangan: formData.keterangan || "",
+            jenis_transaksi: isDebet ? "debet" : "kredit",
+            nominal,
+            saldo_awal: saldoAwal,
+            saldo_akhir: saldoAkhir,
+            user_id: activeUserId,
+            sumber_tabel: formData.sumber_tabel ?? null,
+            sumber_id: formData.sumber_id ? Number(formData.sumber_id) : null,
+            updated_at: new Date().toISOString(),
+            entity_id: targetEntity ?? null,
+            driver: formData.driver || null,
+            kategori: formData.kategori || null,
+            skip_journal: false,
+          };
+
+          const { error: upErr } = await supabase
+            .from("kas_harian")
+            .update(updatePayload)
+            .eq("id", formData.id)
+            .eq("entity_id", targetEntity);
+          if (upErr) throw upErr;
         }
+
+        alert("✅ Transaksi berhasil diupdate.");
       }
 
       setShowForm(false);
@@ -1297,25 +1491,69 @@ useEffect(() => {
       return;
     }
 
-    // ✅ Edit transaksi kas_harian biasa
+    // ✅ Edit transaksi kas_harian biasa — satu dokumen = satu No Bukti (bisa banyak baris)
     editOriginalTanggalRef.current = kasRow.tanggal?.slice(0, 10) ?? null;
+    editOriginalRowRef.current = {
+      tanggal: kasRow.tanggal?.slice(0, 10) ?? null,
+      bukti_transaksi: kasRow.bukti_transaksi ?? null,
+      nominal: Number(kasRow.nominal) || 0,
+      jenis_transaksi: kasRow.jenis_transaksi ?? null,
+    };
+
+    // Kumpulkan SEMUA baris dokumen (No Bukti sama, tanggal sama) agar form edit
+    // menampilkan data utuh satu bukti transaksi — bukan per baris.
+    const docLines = data
+      .filter(
+        (r) =>
+          r.bukti_transaksi === kasRow.bukti_transaksi &&
+          String(r.tanggal).slice(0, 10) === String(kasRow.tanggal).slice(0, 10)
+      )
+      .sort((a, b) => Number(a.urutan ?? 0) - Number(b.urutan ?? 0));
+
+    const docIds = docLines.map((r) => String(r.id));
+    editDocRowIds.current = docIds;
+
+    // Ambil detail akun lawan untuk semua baris dokumen sekaligus
+    const { data: dets, error: detErr } = await supabase
+      .from("kas_harian_detail")
+      .select("kas_harian_id, keterangan, nominal, account_id")
+      .in("kas_harian_id", docIds.length ? docIds : [String(kasRow.id)]);
+    if (detErr) {
+      console.warn("Gagal memuat detail akun lawan:", detErr.message);
+    }
+
+    const detailMap = new Map<string, { keterangan: string; nominal: number; account_id: string }>();
+    (dets ?? []).forEach((d) => {
+      detailMap.set(String(d.kas_harian_id), {
+        keterangan: d.keterangan ?? "",
+        nominal: Number(d.nominal) || 0,
+        account_id: d.account_id ?? "",
+      });
+    });
+
+    const linesFromDoc: ManualLine[] =
+      docLines.length > 0
+        ? docLines.map((r, idx) => {
+            const det = detailMap.get(String(r.id));
+            return {
+              key: String(r.id),
+              keterangan: det?.keterangan || r.keterangan || "",
+              nominal: det?.nominal ?? (Number(r.nominal) || 0),
+              account_id: det?.account_id || "",
+              urutan: idx + 1,
+            };
+          })
+        : [
+            {
+              key: String(kasRow.id),
+              keterangan: kasRow.keterangan ?? "",
+              nominal: Number(kasRow.nominal) || 0,
+              account_id: "",
+            },
+          ];
+
     if (!kasRow.kategori) {
-      const { data: dets } = await supabase
-        .from("kas_harian_detail")
-        .select("*")
-        .eq("kas_harian_id", kasRow.id);
-      if (dets?.length) {
-        setManualLines(
-          dets.map((d) => ({
-            key: String(d.id),
-            keterangan: d.keterangan ?? "",
-            nominal: Number(d.nominal) || 0,
-            account_id: d.account_id,
-          }))
-        );
-      } else {
-        resetManualLines();
-      }
+      setManualLines(linesFromDoc);
     }
     setFormData({ ...kasRow });
     setFormMode("edit");
@@ -1329,20 +1567,38 @@ useEffect(() => {
       alert("❌ Anda tidak punya akses hapus");
       return;
     }
-    
-    if (!confirm("Yakin ingin hapus transaksi ini?")) return;
 
     if (row.sumber_tabel && row.sumber_tabel !== "kas_harian") {
       alert("❌ Transaksi ini berasal dari tabel lain. Hapus dari halaman asalnya.");
       return;
     }
 
-    const { error } = await supabase.from("kas_harian").delete().eq("id", row.id);
+    // satu bukti transaksi = satu dokumen → hapus SEMUA barisnya sekaligus
+    const docRows = data.filter(
+      (r) =>
+        r.bukti_transaksi === row.bukti_transaksi &&
+        String(r.tanggal).slice(0, 10) === String(row.tanggal).slice(0, 10)
+    );
+    const ids = (docRows.length > 0 ? docRows : [row]).map((r) => r.id);
+
+    const pesan =
+      ids.length > 1
+        ? `Dokumen ${row.bukti_transaksi} berisi ${ids.length} baris.\nYakin hapus SELURUH dokumen ini?`
+        : "Yakin ingin hapus transaksi ini?";
+    if (!confirm(pesan)) return;
+
+    await supabase.from("kas_harian_detail").delete().in("kas_harian_id", ids);
+    const { error } = await supabase.from("kas_harian").delete().in("id", ids);
     if (error) {
       alert("❌ Gagal hapus transaksi: " + error.message);
       return;
     }
-    alert("✅ Transaksi berhasil dihapus.");
+    await cleanupLegacySourceJournals(ids.map(String));
+    alert(
+      ids.length > 1
+        ? `✅ ${ids.length} baris dokumen ${row.bukti_transaksi} berhasil dihapus.`
+        : "✅ Transaksi berhasil dihapus."
+    );
     fetchData();
   };
 
@@ -1789,21 +2045,22 @@ useEffect(() => {
                             <div className="flex justify-center gap-[0.5px]">
                               {(!row.sumber_tabel || row.sumber_tabel === "kas_harian") ? (
                                 <>
-                                  {canEditKas && (
+                                  {/* Edit hanya di baris pertama dokumen (1 bukti = 1 dokumen) */}
+                                  {canEditKas && docLeadIds.has(String(row.id)) && (
                                     <button
                                       onClick={() => handleEditKas(row)}
                                       className="text-blue-600 hover:text-blue-800 px-[5px]"
-                                      title="Edit"
+                                      title="Edit dokumen ini"
                                     >
                                       <FiEdit size={16} />
                                     </button>
                                   )}
 
-                                  {canDeleteKas && (
+                                  {canDeleteKas && docLeadIds.has(String(row.id)) && (
                                     <button
                                       onClick={() => handleDeleteKas(row)}
                                       className="text-red-600 hover:text-red-800 px-[5px]"
-                                      title="Hapus"
+                                      title="Hapus dokumen ini"
                                     >
                                       <FiTrash2 size={16} />
                                     </button>
