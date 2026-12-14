@@ -376,9 +376,56 @@ useEffect(() => {
     );
   };
 
+  // Uang saku yang surat jalannya sudah diproses Premi Driver TIDAK boleh
+  // dihapus langsung: baris kas keluarnya hilang sedangkan realisasi saku
+  // di premi tetap tinggal, sehingga saldo kas sistem kelebihan (selisih
+  // kas 21 Nov 2026). Hapus Premi Driver-nya dulu, baru uang sakunya.
+  const cekPremiUntukUangSaku = async (ids: number[]): Promise<string[]> => {
+    const { data: rows, error: usErr } = await supabase
+      .from("uang_saku_driver")
+      .select("id, no_uang_saku, no_surat_jalan")
+      .in("id", ids);
+    if (usErr) throw usErr;
+    const sjList = [
+      ...new Set((rows ?? []).map((r) => r.no_surat_jalan).filter(Boolean)),
+    ];
+    if (sjList.length === 0) return [];
+    const { data: premis, error: pdErr } = await supabase
+      .from("premi_driver")
+      .select("no_premi_driver, no_surat_jalan")
+      .in("no_surat_jalan", sjList);
+    if (pdErr) throw pdErr;
+    return (premis ?? []).map((p) => {
+      const us = (rows ?? []).find((r) => r.no_surat_jalan === p.no_surat_jalan);
+      return `${us?.no_uang_saku ?? "Uang saku"} (${p.no_surat_jalan}) sudah diproses di Premi Driver ${p.no_premi_driver}`;
+    });
+  };
+
+  const tolakBilaSudahPremi = async (ids: number[]): Promise<boolean> => {
+    let terhalang: string[];
+    try {
+      terhalang = await cekPremiUntukUangSaku(ids);
+    } catch {
+      alert(
+        "❌ Gagal memeriksa Premi Driver, penghapusan dibatalkan demi keamanan kas. Coba lagi."
+      );
+      return true;
+    }
+    if (terhalang.length > 0) {
+      alert(
+        "❌ Tidak bisa dihapus:\n" +
+          terhalang.join("\n") +
+          "\n\nHapus Premi Driver-nya terlebih dahulu, baru uang sakunya bisa dihapus."
+      );
+      return true;
+    }
+    return false;
+  };
+
   // --- DELETE SELECTED ---
   const handleDeleteSelected = async () => {
     if (selected.length === 0) return alert("Pilih data terlebih dahulu!");
+    if (await tolakBilaSudahPremi(selected)) return;
     if (!confirm("Yakin ingin hapus data terpilih?")) return;
 
     const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
@@ -537,6 +584,7 @@ useEffect(() => {
 
   // --- DELETE ROW ---
   const handleDelete = async (id: number) => {
+    if (await tolakBilaSudahPremi([id])) return;
     if (!confirm("Yakin ingin hapus data ini?")) return;
 
     const targetEntity = selectedEntityId ?? entityCtx?.entity_id;
