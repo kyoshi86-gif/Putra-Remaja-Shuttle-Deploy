@@ -401,21 +401,26 @@ useEffect(() => {
     });
   };
 
-  const tolakBilaSudahPremi = async (ids: number[]): Promise<boolean> => {
+  const tolakBilaSudahPremi = async (
+    ids: number[],
+    aksi: "dihapus" | "diedit" = "dihapus"
+  ): Promise<boolean> => {
     let terhalang: string[];
     try {
       terhalang = await cekPremiUntukUangSaku(ids);
     } catch {
       alert(
-        "❌ Gagal memeriksa Premi Driver, penghapusan dibatalkan demi keamanan kas. Coba lagi."
+        `❌ Gagal memeriksa Premi Driver, ${
+          aksi === "diedit" ? "pengeditan" : "penghapusan"
+        } dibatalkan demi keamanan kas. Coba lagi.`
       );
       return true;
     }
     if (terhalang.length > 0) {
       alert(
-        "❌ Tidak bisa dihapus:\n" +
+        `❌ Tidak bisa ${aksi}:\n` +
           terhalang.join("\n") +
-          "\n\nHapus Premi Driver-nya terlebih dahulu, baru uang sakunya bisa dihapus."
+          `\n\nHapus Premi Driver-nya terlebih dahulu, baru uang sakunya bisa ${aksi}.`
       );
       return true;
     }
@@ -564,11 +569,14 @@ useEffect(() => {
   };
 
   // --- EDIT ---
-  const handleEdit = (item: UangSakuData) => {
+  const handleEdit = async (item: UangSakuData) => {
     if (kasHilangMap[item.id]) {
       alert("❌ Transaksi kas sudah dihapus. Tidak bisa diedit.");
       return;
     }
+    // Sama seperti Delete: uang saku yang sudah diproses Premi Driver
+    // tidak boleh diedit (nominal/SJ berubah, realisasi di premi tidak).
+    if (await tolakBilaSudahPremi([item.id], "diedit")) return;
 
     setFormData({
       ...item,
@@ -724,6 +732,7 @@ const handleSubmit = async (e?: React.FormEvent<HTMLFormElement>) => {
     const waktu = new Date().toTimeString().slice(0, 8);
 
     if (isEdit) {
+        if (await tolakBilaSudahPremi([Number(formData.id)], "diedit")) return false;
         // --- UPDATE Uang Saku Driver ---
         const { error } = await supabase
           .from("uang_saku_driver")

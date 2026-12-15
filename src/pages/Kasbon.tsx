@@ -1081,7 +1081,9 @@ useEffect(() => {
     }
 
     if (mode === "convert_us" && row) {
-      const convDate = row.tanggal && row.tanggal > today ? row.tanggal : today;
+      // Tanggal uang saku default mengikuti tanggal kasbon (bukan hari ini),
+      // supaya jejak audit kas harian sejajar dengan kasbon asalnya.
+      const convDate = row.tanggal || today;
       const usPrefix = getUsPrefix(targetEntity);
       const previewUs = await insertWithAutoNomor({
         table: "uang_saku_driver",
@@ -2469,7 +2471,7 @@ useEffect(() => {
                   </span>
                 </div>
                 <p className="text-xs text-indigo-700 mt-1">
-                  Bila jadwal/SJ bergeser, Anda dapat langsung memilih No. Surat Jalan pengganti di bawah tanpa mengeluarkan kas dua kali.
+                  No. Surat Jalan terkunci sesuai kasbon ini. Bila jadwal/SJ bergeser, selesaikan konversi ini lalu ganti SJ lewat tombol Edit di menu Uang Saku Driver — keterangan baris Kas Harian akan ikut terupdate sehingga tetap sama untuk tracking audit.
                 </p>
               </div>
             )}
@@ -2529,16 +2531,21 @@ useEffect(() => {
                 <input
                   type="text"
                   value={sjSearch}
+                  readOnly={kusMode === "convert_us"}
                   onChange={(e) => {
+                    if (kusMode === "convert_us") return;
                     const val = e.target.value;
                     setSjSearch(val);
                     setShowSjDropdown(true);
                     setSjHighlightIdx(-1);
                     setKusForm((prev) => ({ ...prev, no_surat_jalan: val }));
                   }}
-                  onFocus={() => setShowSjDropdown(true)}
+                  onFocus={() => {
+                    if (kusMode !== "convert_us") setShowSjDropdown(true);
+                  }}
                   onBlur={() => setTimeout(() => setShowSjDropdown(false), 150)}
                   onKeyDown={(e) => {
+                    if (kusMode === "convert_us") return;
                     const matched = sjList.filter((sj) =>
                       sj.no_surat_jalan?.toLowerCase().includes(sjSearch.toLowerCase())
                     );
@@ -2558,11 +2565,18 @@ useEffect(() => {
                     }
                   }}
                   placeholder="Cari No Surat Jalan aktif..."
-                  className="w-full border rounded px-3 py-2"
+                  className={`w-full border rounded px-3 py-2 ${
+                    kusMode === "convert_us" ? "bg-gray-100 cursor-not-allowed font-semibold" : ""
+                  }`}
                   autoComplete="off"
                 />
+                {kusMode === "convert_us" && (
+                  <p className="text-xs text-gray-500 mt-1">
+                    Terkunci sesuai kasbon. Ganti SJ lewat tombol Edit agar keterangan Kas Harian ikut sama.
+                  </p>
+                )}
 
-                {showSjDropdown && (
+                {showSjDropdown && kusMode !== "convert_us" && (
                   <ul className="absolute z-50 w-full max-h-60 overflow-auto bg-white border rounded mt-1 shadow-lg text-sm">
                     {sjList
                       .filter((sj) =>

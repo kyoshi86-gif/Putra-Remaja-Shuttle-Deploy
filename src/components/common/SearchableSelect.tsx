@@ -24,6 +24,7 @@ type SearchableSelectProps = {
   disabled?: boolean;
   clearLabel?: string;
   emptyMessage?: string;
+  className?: string;
   onChange: (value: string) => void;
 };
 
@@ -34,6 +35,7 @@ export default function SearchableSelect({
   disabled = false,
   clearLabel = "-- PILIH --",
   emptyMessage = "Data tidak ditemukan.",
+  className = "",
   onChange,
 }: SearchableSelectProps) {
   const uniqueId = useId().replace(/:/g, "");
@@ -421,7 +423,7 @@ export default function SearchableSelect({
     <>
       <div
         ref={containerRef}
-        className="relative w-full"
+        className={`relative w-full ${className}`}
       >
        <button
           ref={triggerRef}
