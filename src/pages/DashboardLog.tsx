@@ -66,19 +66,16 @@ export default function DashboardLog() {
   const fetchLogs = async () => {
     setLoading(true);
 
-    const pageSize = 1000;
+    // Hemat egress: log berisi json data_lama/data_baru yang besar,
+    // jadi batasi 1000 log terbaru dalam rentang/filter terpilih.
+    // Persempit rentang tanggal atau filter untuk melihat yang lebih lama.
     let allRows: LogItem[] = [];
-    let from = 0;
-    let to = pageSize - 1;
-    let hasMore = true;
-
-    // 1) Ambil semua log_transaksi dengan paging
-    while (hasMore) {
+    {
       let query = supabase
         .from("log_transaksi")
-        .select("*")
+        .select("id, waktu, user_id, tabel, tipe, data_lama, data_baru, entity_id")
         .order("waktu", { ascending: false })
-        .range(from, to);
+        .limit(1000);
 
       // --- Filter keyword ---
       if (search) {
@@ -117,14 +114,7 @@ export default function DashboardLog() {
       }
 
       const { data } = await query;
-
-      if (data && data.length > 0) {
-        allRows = [...allRows, ...data];
-        from += pageSize;
-        to += pageSize;
-      } else {
-        hasMore = false;
-      }
+      allRows = (data ?? []) as unknown as LogItem[];
     }
 
     // 2) Ambil data user sekali saja setelah semua log terkumpul

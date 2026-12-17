@@ -231,6 +231,17 @@ useEffect(() => {
         query = query.eq("entity_id", targetEntity); // ✅ filter outlet
       }
 
+      // Hemat egress: tanpa pencarian ambil 1000 kasbon terbaru saja.
+      // Dengan pencarian, kata kunci dicari di server ke seluruh data
+      // sehingga kasbon lama tetap ketemu tanpa mengunduh semuanya.
+      const kata = searchQ.trim().replace(/[,()]/g, " ");
+      if (kata) {
+        query = query.or(
+          `no_kasbon.ilike.%${kata}%,keterangan.ilike.%${kata}%,status.ilike.%${kata}%,driver.ilike.%${kata}%,no_surat_jalan.ilike.%${kata}%,no_uang_saku.ilike.%${kata}%`
+        );
+      }
+      query = query.limit(1000);
+
       const { data: rows, error } = await query;
       if (error) throw error;
       setData((rows || []) as KasbonRow[]);
@@ -248,7 +259,15 @@ useEffect(() => {
     const handler = () => fetchData();
     window.addEventListener("refresh-kasbon", handler);
     return () => window.removeEventListener("refresh-kasbon", handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Pencarian dicari di server (debounce) agar kasbon lama tetap ketemu
+  useEffect(() => {
+    const t = setTimeout(() => fetchData(), 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQ]);
 
   // ---------- table helpers ----------
   const filtered = data.filter((r) => {
