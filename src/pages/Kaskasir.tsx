@@ -1,7 +1,6 @@
 // src/pages/Kaskasir.tsx
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabaseClient";
-import type { KasRow } from "../utils/types";
 import { createPortal } from "react-dom";
 import { DateRangePicker } from "react-date-range";
 import { format } from "date-fns";
@@ -143,36 +142,8 @@ export default function KasKasir() {
         : entityCtx?.entity_id;
     setLoading(true);
     try {
-      const pageSize = 1000;
-      let allRows: KasRow[] = [];
-      let from = 0;
-      let to = pageSize - 1;
-      let hasMore = true;
-
-      // 🔄 Loop ambil semua batch histori kas_harian
-      while (hasMore) {
-        const { data: rows, error } = await supabase
-          .from("kas_harian")
-          .select("*")
-          .order("tanggal", { ascending: true })
-          .order("waktu", { ascending: true })
-          .order("urutan", { ascending: true })
-          .range(from, to);
-
-        if (error) {
-          console.error("❌ Gagal ambil histori kas_harian:", error.message);
-          break;
-        }
-
-        if (rows && rows.length > 0) {
-          allRows = [...allRows, ...(rows as KasRow[])];
-          from += pageSize;
-          to += pageSize;
-          hasMore = rows.length === pageSize; // kalau kurang dari 10k berarti sudah habis
-        } else {
-          hasMore = false;
-        }
-      }
+      // Histori kas tidak lagi diunduh: saldo awal dari view,
+      // ringkasan di bawah sudah filter tanggal+entity di server.
 
       // fungsi ambil saldo awal dari histori sebelum startDate
       const fetchSaldoAwalHistori = async (

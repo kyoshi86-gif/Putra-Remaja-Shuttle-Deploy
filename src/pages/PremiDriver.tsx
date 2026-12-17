@@ -240,6 +240,7 @@ export default function PremiDriver() {
     kode_rute: "",
     premi: 0,
     perpal: 0,
+    bonus: 0,
     potongan: 0,
     jumlah: 0,
     keterangan: "",
@@ -261,6 +262,7 @@ export default function PremiDriver() {
     kode_rute: "",
     premi: 0,
     perpal: 0,
+    bonus: 0,
     potongan: 0,
     jumlah: 0,
     keterangan: "",
@@ -687,6 +689,12 @@ export default function PremiDriver() {
 
     setLoading(true);
 
+    // Filter tanggal di server bila rentang dipilih; tanpa rentang
+    // ambil 1000 terbaru saja (data lama lewat pemilih rentang tanggal).
+    const fmtTgl = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const adaRentang = !!(range[0]?.startDate && range[0]?.endDate);
+
     let allData: PremiData[] = [];
     let page = 0;
     const pageSize = 1000;
@@ -705,6 +713,12 @@ export default function PremiDriver() {
         query = query.eq("entity_id", entityCtx.entity_id);
       }
 
+      if (adaRentang) {
+        query = query
+          .gte("tanggal", fmtTgl(range[0].startDate as Date))
+          .lte("tanggal", fmtTgl(range[0].endDate as Date));
+      }
+
       const { data, error } = await query;
 
       if (error) {
@@ -717,6 +731,7 @@ export default function PremiDriver() {
       allData = [...allData, ...data];
 
       if (data.length < pageSize) break;
+      if (!adaRentang) break; // default cukup 1000 terbaru
 
       page++;
     }
@@ -737,6 +752,13 @@ export default function PremiDriver() {
       fetchEntities();
     }
   }, [selectedEntityId, entityCtx]);
+
+  // Rentang tanggal berubah -> ambil ulang dari server
+  useEffect(() => {
+    if (!entityCtx) return;
+    fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range]);
 
   // --- Fungsi pilih SJ (ditrigger sebelum blur karena onMouseDown di item) ---
   const handleSelectSj = async (sj: SuratJalanRow) => {

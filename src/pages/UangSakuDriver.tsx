@@ -3,7 +3,7 @@ import { supabase } from "../lib/supabaseClient";
 import {FiEdit, FiTrash2, FiPlus, FiX, FiDownload, FiPrinter} from "react-icons/fi";
 import { exportTableToExcel } from "../utils/exportTableToExcel";
 import { insertWithAutoNomor } from "../lib/dbUtils";
-import { getCustomUserId, requireActiveUserId } from "../lib/authUser";
+import { requireActiveUserId } from "../lib/authUser";
 import { toDate } from "./SuratJalan";
 import { getEntityContext, type EntityContext } from "../lib/entityContext";
 import type { Range } from "react-date-range";
@@ -214,7 +214,17 @@ useEffect(() => {
       query = query.eq("entity_id", entityCtx.entity_id);
     }
 
-    // ✅ pagination loop hemat egress
+    // Filter tanggal di server bila rentang dipilih; tanpa rentang
+    // ambil 1000 terbaru saja (data lama lewat pemilih rentang tanggal).
+    const fmtTgl = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const adaRentang = !!(range[0]?.startDate && range[0]?.endDate);
+    if (adaRentang) {
+      query = query
+        .gte("tanggal", fmtTgl(range[0].startDate as Date))
+        .lte("tanggal", fmtTgl(range[0].endDate as Date));
+    }
+
     let allData: UangSakuData[] = [];
     let from = 0;
     const batchSize = 1000;
@@ -232,6 +242,7 @@ useEffect(() => {
       allData = [...allData, ...(chunk as UangSakuData[])];
 
       if (chunk.length < batchSize) break;
+      if (!adaRentang) break; // default cukup 1000 terbaru
 
       from += batchSize;
     }
@@ -243,7 +254,8 @@ useEffect(() => {
   // ✅ panggil ulang setiap kali filter outlet atau context berubah
   useEffect(() => {
     fetchData();
-  }, [selectedEntityId, entityCtx]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEntityId, entityCtx, range]);
 
   // --- CEGAH EDIT TERHAPUS ---
   const cekKasStatus = async (data: UangSakuData[]) => {

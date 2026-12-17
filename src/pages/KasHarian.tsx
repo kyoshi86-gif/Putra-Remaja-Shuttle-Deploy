@@ -259,7 +259,9 @@ function injectSaldoKeData(
     },
   ]);
 
-  // Fetch all data (tanpa filter Supabase)
+  // Fetch data hanya rentang tanggal terpilih (hemat egress Supabase).
+  // Saldo awal tetap dari view v_kas_saldo_fisik_harian, saldo berjalan
+  // dihitung dari baris rentang ini saja -> hasil identik dengan fetch semua.
   const fetchData = async () => {
     try {
       setLoading(true);
@@ -268,6 +270,9 @@ function injectSaldoKeData(
         console.warn("❌ fetchData dipanggil tanpa entityCtx");
         return;
       }
+
+      const startStr = toWIBDateString(range[0].startDate ?? new Date());
+      const endStr = toWIBDateString(range[0].endDate ?? new Date());
 
       const pageSize = 1000;
       let allRows: KasRow[] = [];
@@ -282,6 +287,8 @@ function injectSaldoKeData(
           .order("tanggal", { ascending: true })
           .order("waktu", { ascending: true })
           .order("urutan", { ascending: true })
+          .gte("tanggal", startStr)
+          .lte("tanggal", endStr)
           .range(from, to);
 
         // 🔐 FILTER ENTITY
@@ -313,6 +320,13 @@ function injectSaldoKeData(
       setLoading(false);
     }
   };
+
+  // Rentang tanggal berubah -> ambil ulang hanya rentang itu
+  useEffect(() => {
+    if (!entityCtx?.entity_id) return;
+    fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range]);
 
   // === Fetch all entities for filter (user pusat) ===
   const fetchEntities = async () => {
