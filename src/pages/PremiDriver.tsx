@@ -150,10 +150,12 @@ export default function PremiDriver() {
   async function loadJenisPotongan() {
     if (!entityCtx?.entity_id) return;
 
+    // Jenis potongan master hanya ada di entity PUSAT, jadi jangan
+    // disaring per entity login (outlet akan kosong). Ambil semua,
+    // deduplikasi per nama dengan mengutamakan milik entity sendiri.
     const { data, error } = await supabase
       .from("jenis_potongan")
       .select("*")
-      .eq("entity_id", entityCtx.entity_id)
       .order("nama");
 
     if (error) {
@@ -161,7 +163,13 @@ export default function PremiDriver() {
       return;
     }
 
-    setJenisPotonganList(data || []);
+    const perNama = new Map<string, JenisPotongan>();
+    for (const j of (data || []) as (JenisPotongan & { entity_id?: string })[]) {
+      const kunci = (j.nama || "").trim().toLowerCase();
+      const ada = perNama.get(kunci) as (JenisPotongan & { entity_id?: string }) | undefined;
+      if (!ada || j.entity_id === entityCtx.entity_id) perNama.set(kunci, j);
+    }
+    setJenisPotonganList([...perNama.values()]);
   }
 
   useEffect(() => {

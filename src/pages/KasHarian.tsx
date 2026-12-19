@@ -391,8 +391,7 @@ function injectSaldoKeData(
   
       const { data, error } = await supabase
         .from("jenis_potongan")
-        .select("id, nama, kategori")
-        .eq("entity_id", entityCtx.entity_id)
+        .select("id, nama, kategori, entity_id")
         .order("nama");
   
       if (error) {
@@ -400,7 +399,15 @@ function injectSaldoKeData(
         return;
       }
   
-      setJenisPotonganList((data || []) as JenisPotongan[]);
+      // Jenis potongan master hanya ada di PUSAT: deduplikasi per nama,
+      // utamakan milik entity sendiri (outlet tidak lagi kosong).
+      const perNama = new Map<string, JenisPotongan>();
+      for (const j of (data || []) as (JenisPotongan & { entity_id?: string })[]) {
+        const kunci = (j.nama || "").trim().toLowerCase();
+        const ada = perNama.get(kunci) as (JenisPotongan & { entity_id?: string }) | undefined;
+        if (!ada || j.entity_id === entityCtx.entity_id) perNama.set(kunci, j);
+      }
+      setJenisPotonganList([...perNama.values()]);
     }
 
 // Filter + inject saldo (FINAL & BENAR)
